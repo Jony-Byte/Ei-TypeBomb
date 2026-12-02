@@ -15,7 +15,7 @@ type StudyEvent = {
 };
 type Store = {
     version: 1; itemIds: string[]; memory: Record<string, ItemMemoryState>;
-    scheduler: SchedulerState | null; sequence: string[]; sessions: StudySession[]; events: StudyEvent[];
+    scheduler: SchedulerState | null; sequence: string[]; sequenceOrder?: string[]; sequenceDay?: string; sessions: StudySession[]; events: StudyEvent[];
 };
 export type StudyRuntime = {
     roomId: string; algorithm: Algorithm; fullTest: boolean; session: StudySession; store: Store;
@@ -47,6 +47,26 @@ export function persistStudy(study: StudyRuntime) {
         study.persistenceFailed = true;
     }
 }
+const PROBE_INTERVAL_MS = 60_000;
+const studyDay = (now: number) => {
+    const date = new Date(now);
+    return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000;
+};
+function prepareSequence(store: Store, ids: string[], now: number) {
+    const day = String(studyDay(now));
+    if (!store.sequenceOrder || store.sequenceOrder.length !== ids.length ||
+        new Set(store.sequenceOrder).size !== ids.length || store.sequenceOrder.some(id => !ids.includes(id))) {
+        store.sequenceOrder = shuffleStudy(ids);
+        store.sequence = [...store.sequenceOrder];
+    } else if (store.sequenceDay !== day) {
+        const elapsedDays = Number(day) - Number(store.sequenceDay);
+        if (Number.isFinite(elapsedDays) && Math.abs(elapsedDays) % 2 === 1)
+            store.sequenceOrder.reverse();
+        store.sequence = [...store.sequenceOrder];
+    }
+    store.sequenceDay = day;
+    if (!store.sequence.length) store.sequence = [...store.sequenceOrder];
+}
 export function beginStudy(roomId: string, algorithm: Algorithm, fullTest: boolean,
     itemIds: string[], answerMode: string, modelVersion: unknown): StudyRuntime {
     const store = readStudy(roomId, algorithm) ?? {
@@ -58,7 +78,7 @@ export function beginStudy(roomId: string, algorithm: Algorithm, fullTest: boole
         itemIds: [...itemIds], answerMode, modelVersion };
     store.sessions.push(session);
     const study: StudyRuntime = {
-        roomId, algorithm, fullTest, session, store, nextProbeMs: 30_000, scheduledProbeMs: null,
+        roomId, algorithm, fullTest, session, store, nextProbeMs: PROBE_INTERVAL_MS, scheduledProbeMs: null,
         probePool: shuffleStudy(itemIds), testQueue: fullTest ? shuffleStudy(itemIds) : [],
         currentKind: "adaptive", persistenceFailed: false,
     };
@@ -75,8 +95,8 @@ export function nextStudyQuestion(study: StudyRuntime, ids: string[], now: numbe
     const elapsed = now - study.session.startedAt;
     if (elapsed >= study.nextProbeMs && ids.length) {
         // Do not burst missed probes after a long answer or a pause.
-        const scheduled = study.nextProbeMs + Math.floor((elapsed - study.nextProbeMs) / 60_000) * 60_000;
-        study.nextProbeMs = scheduled + 60_000;
+        const scheduled = study.nextProbeMs + Math.floor((elapsed - study.nextProbeMs) / PROBE_INTERVAL_MS) * PROBE_INTERVAL_MS;
+        study.nextProbeMs = scheduled + PROBE_INTERVAL_MS;
         study.scheduledProbeMs = scheduled;
         if (!study.probePool.length) study.probePool = shuffleStudy(ids);
         study.currentKind = "probe";
@@ -84,7 +104,7 @@ export function nextStudyQuestion(study: StudyRuntime, ids: string[], now: numbe
     }
     study.currentKind = study.algorithm;
     if (study.algorithm === "adaptive") return { kind: "adaptive" };
-    if (!study.store.sequence.length) study.store.sequence = shuffleStudy(ids);
+    prepareSequence(study.store, ids, now);
     persistStudy(study);
     return { kind: "sequential", itemId: study.store.sequence[0] };
 }

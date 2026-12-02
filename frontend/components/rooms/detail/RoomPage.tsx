@@ -11,6 +11,7 @@ import RoomBrowser from "@/components/layout/RoomBrowser";
 import Shell from "@/components/layout/Shell";
 import RoomPasswordGate from "./RoomPasswordGate";
 import type { RoomRequest } from "@/lib/room/user-route";
+import Button from "@/components/ui/Button";
 
 export default async function RoomPage({ link, username, query }: RoomRequest) {
     const result = await getRoomPageDataFromLink(link, username ?? undefined);
@@ -28,9 +29,16 @@ export default async function RoomPage({ link, username, query }: RoomRequest) {
 
     if (!result.room) notFound();
     const { room, itemCount, isOwner, author } = result;
-    const address = { id: result.id, link: result.link, ownerUsername: author?.username };
+    const address = {
+        id: result.id,
+        link: result.link,
+        ownerUsername: author?.username,
+    };
     const canonicalPath = getRoomPath(address);
-    if (canonicalPath !== getRoomPath({ ...address, link, ownerUsername: username })) {
+    if (
+        canonicalPath !==
+        getRoomPath({ ...address, link, ownerUsername: username })
+    ) {
         redirect(withRoomQuery(canonicalPath, query));
     }
 
@@ -45,11 +53,6 @@ export default async function RoomPage({ link, username, query }: RoomRequest) {
             <RoomDetailShell title={title} roomId={result.id}>
                 <section className="w-full flex-col flex gap-4">
                     <div className="flex w-full p-4 flex-col gap-4 rounded-lg bg-(--color-background-secondary)">
-                        {author && (
-                            <Link href={getProfilePath(author.username)} className="self-start underline">
-                                {author.display_name}
-                            </Link>
-                        )}
                         {room.explanation && (
                             <div
                                 className="line-clamp-3 wrap-anywhere"
@@ -80,7 +83,9 @@ export default async function RoomPage({ link, username, query }: RoomRequest) {
                                 <span className="font-bold font-mono">
                                     {itemCount}
                                 </span>
-                                <span className="opacity-50 text-sm">個の単語</span>
+                                <span className="opacity-50 text-sm">
+                                    個の単語
+                                </span>
                             </span>
                         </div>
                         <div className="flex items-end gap-2 font-bold">
@@ -107,7 +112,18 @@ export default async function RoomPage({ link, username, query }: RoomRequest) {
                             </span>
                         </div>
                     </div>
-                    <RoomShareActions roomPath={canonicalPath} roomId={result.id} />
+                    {author && (
+                        <Button
+                            variant="text"
+                            href={getProfilePath(author.username)}
+                        >
+                            @{author.username}
+                        </Button>
+                    )}
+                    <RoomShareActions
+                        roomPath={canonicalPath}
+                        roomId={result.id}
+                    />
                 </section>
 
                 <PlayRoom

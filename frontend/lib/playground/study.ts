@@ -1,11 +1,12 @@
 import type { ItemMemoryState } from "./memory";
 import type { SchedulerState } from "./scheduler";
+import { SCHEDULER_VERSION } from "./decision-trace";
 
 type Algorithm = "adaptive" | "sequential";
 type Kind = "adaptive" | "sequential" | "probe" | "test" | "complete";
 type StudySession = {
     id: string; startedAt: number; algorithm: Algorithm; fullTest: boolean;
-    itemIds: string[]; answerMode: string; modelVersion: unknown;
+    itemIds: string[]; answerMode: string; modelVersion: unknown; schedulerVersion?: string;
 };
 type StudyEvent = {
     sessionId: string; timestamp: number; elapsedMs: number; itemId: string;
@@ -75,7 +76,7 @@ export function beginStudy(roomId: string, algorithm: Algorithm, fullTest: boole
     if (store.itemIds.length !== itemIds.length || itemIds.some(id => !store.itemIds.includes(id)))
         throw new Error("実験開始後にルームの単語を変更しないでください。");
     const session = { id: crypto.randomUUID(), startedAt: Date.now(), algorithm, fullTest,
-        itemIds: [...itemIds], answerMode, modelVersion };
+        itemIds: [...itemIds], answerMode, modelVersion, schedulerVersion: SCHEDULER_VERSION };
     store.sessions.push(session);
     const study: StudyRuntime = {
         roomId, algorithm, fullTest, session, store, nextProbeMs: PROBE_INTERVAL_MS, scheduledProbeMs: null,

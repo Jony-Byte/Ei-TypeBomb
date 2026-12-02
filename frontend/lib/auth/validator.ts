@@ -169,8 +169,8 @@ export const validateLink = (link?: string) => {
         return "リンクは64文字以内で入力してください。";
     }
 
-    if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(link)) {
-        return "リンクには半角英小文字、数字、ピリオド、ハイフンのみ使用できます。";
+    if (!/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*$/.test(link)) {
+        return "リンクには半角英字、数字、ピリオド、ハイフンのみ使用できます。";
     }
 
     const reservedLinks = new Set([
@@ -194,7 +194,7 @@ export const validateLink = (link?: string) => {
         "sign-in",
         "sitemap.xml",
     ]);
-    if (reservedLinks.has(link)) {
+    if (reservedLinks.has(link.toLowerCase())) {
         return "このリンクは使用できません。別のリンクを入力してください。";
     }
 

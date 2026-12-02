@@ -23,6 +23,7 @@ import {
     validateTitle,
 } from "@/lib/auth/validator";
 import { prepareItemReadings } from "@/lib/room/readings";
+import { insertWithInitialRoomLink } from "@/lib/room/initial-link";
 import { prepareRoomUpdate } from "@/lib/room/prepare-update";
 import { invalidatePublicRooms } from "@/lib/room/get";
 import { blockRoomDataCache, invalidateRoomDataCache, releaseRoomDataCache } from "@/lib/room/room-data-cache";
@@ -491,7 +492,6 @@ async function callTool(
         const insert: JsonRecord = {
             id,
             user_id: userId,
-            link: id,
             items: [],
             visibility: "unlisted",
             ...patch,
@@ -511,11 +511,14 @@ async function callTool(
         }
 
         insert.items = await prepareItemReadings(insert.items as Item[]);
-        const { data, error: insertError } = await supabase
-            .from("ei_typebomb_rooms")
-            .insert(insert)
-            .select(ROOM_FIELDS)
-            .single();
+        const { data, error: insertError } = await insertWithInitialRoomLink(
+            (link) => supabase
+                .from("ei_typebomb_rooms")
+                .insert({ ...insert, link })
+                .select(ROOM_FIELDS)
+                .single(),
+            typeof insert.link === "string" ? insert.link : undefined,
+        );
 
         if (insertError || !data) {
             console.error("MCP room creation failed", insertError?.code);

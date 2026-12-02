@@ -1,4 +1,5 @@
 "use server";
+import { insertWithInitialRoomLink } from "./initial-link";
 import { revalidateRoomContent } from "./revalidate";
 import { invalidatePublicRooms } from "./get";
 import { invalidateRoomDataCache } from "./room-data-cache";
@@ -17,17 +18,19 @@ export const createNewRoom = async () => {
     const supabase = await createAdminClient();
     const uuid = crypto.randomUUID();
 
-    const { data, error } = await supabase
-        .from("ei_typebomb_rooms")
-        .insert({
-            id: uuid,
-            user_id: userId,
-            link: uuid,
-            items: [],
-            visibility: "unlisted",
-        })
-        .select("id, link")
-        .single();
+    const { data, error } = await insertWithInitialRoomLink((link) =>
+        supabase
+            .from("ei_typebomb_rooms")
+            .insert({
+                id: uuid,
+                user_id: userId,
+                link,
+                items: [],
+                visibility: "unlisted",
+            })
+            .select("id, link")
+            .single(),
+    );
 
     if (error) {
         console.error(error);

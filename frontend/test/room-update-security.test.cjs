@@ -102,6 +102,9 @@ function editor({ user = "owner", owner = "owner", version = 3, busy = false,
         "@/lib/auth/validator": validators,
         "@/lib/room/readings": { prepareItemReadings: async (items) => items },
         "@/lib/room/prepare-update": prepared,
+        "@/lib/room/initial-link": load("lib/room/initial-link.ts", {
+            nanoid: require("nanoid"), "../auth/validator": validators,
+        }),
         "@/lib/room/get": { invalidatePublicRooms: async () => calls.push("invalidate") },
         "@/lib/room/room-data-cache": {
             invalidateRoomDataCache: async (...keys) => calls.push("invalidate-room:" + keys.join(",")),

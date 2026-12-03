@@ -15,6 +15,8 @@ import GameView from "@/components/game/GameView";
 import OfflineMasteryProgress from "@/components/game/OfflineMasteryProgress";
 import type { GameNoticeProps } from "@/components/game/GameNotice";
 import Button from "@/components/ui/Button";
+import MorphDialog from "@/components/ui/MorphDialog";
+import LearningDiagnosticCopy from "@/components/game/offline/LearningDiagnosticCopy";
 import GameSettings from "@/components/settings/GameSettings";
 import posthog from "posthog-js";
 import {
@@ -231,6 +233,7 @@ export default function Client({
     const [studySequential, setStudySequential] = useState(false);
     const [studyFullTest, setStudyFullTest] = useState(false);
     const [studyProbe, setStudyProbe] = useState(false);
+    const [showDiagnostics, setShowDiagnostics] = useState(false);
     const studyRef = useRef<StudyRuntime | null>(null);
     const decisionRef = useRef<CapturedDecision | null>(null);
     const answerDiagnosticRef = useRef<AnswerEvent | null>(null);
@@ -480,7 +483,7 @@ export default function Client({
         if (!item) {
             if (studyRef.current?.fullTest) {
                 setIsStarted(false);
-                setNotice({ visible: true, iconName: "info", title: "全単語テストが終了しました", description: "設定から出題診断をコピーしてください。" });
+                setNotice({ visible: true, iconName: "info", title: "全単語テストが終了しました", description: "「診断」から実験ログをコピーできます。" });
                 return null;
             }
             setNextReviewAt(
@@ -1114,6 +1117,35 @@ export default function Client({
     }, [backgroundMusic]);
 
     const activeLearningPlan = currentTurnPlan;
+    const getLearningDiagnostic = (experimentFormat = false) => {
+        const itemIds = items.map((item) => item.id);
+        const study = studyRef.current;
+        const saved = (["adaptive", "sequential"] as const).flatMap((algorithm) => {
+            const store =
+                study?.algorithm === algorithm ? study.store : readStudy(room.id, algorithm);
+            return store ? [{ algorithm, sessions: store.sessions, events: store.events }] : [];
+        });
+        if (!experimentFormat && !saved.length)
+            return diagnosticJSON(decisionRef.current, masteryGraph, itemIds);
+
+        let latestDiagnostic: unknown = null;
+        try {
+            const latest = diagnosticJSON(decisionRef.current, masteryGraph, itemIds);
+            if (latest) latestDiagnostic = JSON.parse(latest);
+        } catch {
+            // An oversized replay must not prevent copying the study history.
+        }
+
+        return JSON.stringify({
+            schemaVersion: 2,
+            roomId: room.id,
+            items: items.map(({ id, prompt, answer }) => ({ id, prompt, answer })),
+            memoryModelVersion: MEMORY_MODEL_VERSION,
+            persistenceFailed: study?.persistenceFailed ?? false,
+            study: saved,
+            latestDiagnostic,
+        }, null, 2);
+    };
 
     return (
         <>
@@ -1306,25 +1338,45 @@ export default function Client({
                         void flushPendingMemory();
                     }}
                 />
+                {LEARNING_DIAGNOSTICS_ENABLED && (
+                    <div className="relative z-2 w-20 shrink-0">
+                        <MorphDialog
+                            title="診断"
+                            alignment="vertical"
+                            open={showDiagnostics}
+                            onClose={() => setShowDiagnostics(false)}
+                            button={
+                                <Button
+                                    className="w-full"
+                                    padding="small"
+                                    iconName="clipboardPen"
+                                    onClick={() => setShowDiagnostics(true)}
+                                >
+                                    診断
+                                </Button>
+                            }
+                        >
+                            <LearningDiagnosticCopy
+                                getDiagnostic={() => getLearningDiagnostic(true)}
+                                label="コピー"
+                            />
+                            <Button
+                                className="w-full"
+                                onClick={() => setShowDiagnostics(false)}
+                            >
+                                閉じる
+                            </Button>
+                        </MorphDialog>
+                    </div>
+                )}
                 <GameSettings
-                    studySettings={LEARNING_DIAGNOSTICS_ENABLED && !initialGameStartedRef.current ? {
+                    studySettings={LEARNING_DIAGNOSTICS_ENABLED && showInstructions ? {
                         enabled: studyEnabled, sequential: studySequential, fullTest: studyFullTest,
                         onEnabledChange: setStudyEnabled, onSequentialChange: setStudySequential, onFullTestChange: setStudyFullTest,
                     } : undefined}
-                    getLearningDiagnostic={LEARNING_DIAGNOSTICS_ENABLED ? () => {
-                        const latest = diagnosticJSON(decisionRef.current, masteryGraph, items.map(item => item.id));
-                        const study = studyRef.current;
-                        const saved = (["adaptive", "sequential"] as const).flatMap(algorithm => {
-                            const store = study?.algorithm === algorithm ? study.store : readStudy(room.id, algorithm);
-                            return store ? [{ algorithm, sessions: store.sessions, events: store.events }] : [];
-                        });
-                        if (!saved.length) return latest;
-                        return JSON.stringify({ schemaVersion: 2, roomId: room.id,
-                            items: items.map(item => ({ id: item.id, prompt: item.prompt, answer: item.answer })),
-                            memoryModelVersion: MEMORY_MODEL_VERSION,
-                            persistenceFailed: study?.persistenceFailed ?? false,
-                            study: saved, latestDiagnostic: latest ? JSON.parse(latest) : null }, null, 2);
-                    } : undefined}
+                    getLearningDiagnostic={
+                        LEARNING_DIAGNOSTICS_ENABLED ? getLearningDiagnostic : undefined
+                    }
                     backgroundMusic={backgroundMusic}
                     soundEffects={soundEffects}
                     readQuestion={readQuestion}

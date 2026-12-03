@@ -656,12 +656,20 @@ test("reload preserves unfinished questions and scheduled failed recalls", () =>
         "playground", "retry-user", "retry-room", ids, timestamp + 2000,
     );
     assert.ok(resumed.retries[first.itemId]);
-    scheduler.chooseNextUserItem(resumed, {}, rng(12), timestamp + 2000);
-    scheduler.recordUserAnswer(resumed, memory.evaluateRecall(observation()));
-    assert.equal(
-        scheduler.chooseNextUserItem(resumed, {}, rng(13), timestamp + 2000).itemId,
-        first.itemId,
-    );
+    const { earliestTurn, latestTurn } = resumed.retries[first.itemId];
+    assert.equal(earliestTurn, first.turn + scheduler.SHORT_RETRY_GAP);
+    let retry;
+    while (resumed.turn < latestTurn) {
+        const question = scheduler.chooseNextUserItem(resumed, {}, rng(12), timestamp + 2000);
+        if (question.itemId === first.itemId) {
+            retry = question;
+            break;
+        }
+        scheduler.recordUserAnswer(resumed, memory.evaluateRecall(observation()));
+    }
+    assert.ok(retry);
+    assert.equal(retry.reason, "retry");
+    assert.ok(retry.turn >= earliestTurn && retry.turn <= latestTurn);
 });
 
 // Drive the real answer recorder with explicit wall-clock times.
@@ -1190,7 +1198,10 @@ function getCallback(name, globals) {
     const printed = ts
         .createPrinter()
         .printNode(ts.EmitHint.Expression, callback, ast);
-    return evaluate("export const callback = " + printed, globals).callback;
+    return evaluate("export const callback = " + printed, {
+        studyRef: { current: null },
+        ...globals,
+    }).callback;
 }
 
 test("solo answer speech plays after success, including after a full hint", () => {
@@ -1426,7 +1437,7 @@ function clientCallbacks(names, globals) {
                     ";",
             )
             .join("\n"),
-        { LEARNING_DIAGNOSTICS_ENABLED: false, ...globals },
+        { LEARNING_DIAGNOSTICS_ENABLED: false, studyRef: { current: null }, ...globals },
     );
 }
 test("actual solo Client callbacks cover all words and keep practicing without a budget reset", () => {

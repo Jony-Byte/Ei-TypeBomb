@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Button from "@/components/ui/Button";
+import LearningDiagnosticCopy from "@/components/game/offline/LearningDiagnosticCopy";
 import MorphDialog from "@/components/ui/MorphDialog";
 import Toggle from "@/components/ui/Toggle";
 
@@ -37,9 +38,6 @@ export default function GameSettings({
     getLearningDiagnostic,
     studySettings,
 }: Readonly<Props>) {
-    const [diagnosticStatus, setDiagnosticStatus] = useState<boolean | null>(
-        null,
-    );
     const [showSettings, setShowSettings] = useState(false);
 
     return (
@@ -120,45 +118,11 @@ export default function GameSettings({
                 )}
                 {process.env.NEXT_PUBLIC_BETA_ENVIRONMENT === "true" &&
                     getLearningDiagnostic && (
-                        <Button
-                            className="w-full"
-                            onClick={async () => {
-                                try {
-                                    const json = getLearningDiagnostic();
-
-                                    if (!json) {
-                                        setDiagnosticStatus(false);
-                                        return;
-                                    }
-
-                                    await navigator.clipboard.writeText(json);
-                                    setDiagnosticStatus(true);
-                                } catch {
-                                    setDiagnosticStatus(false);
-                                } finally {
-                                    setTimeout(() => {
-                                        setDiagnosticStatus(null);
-                                    }, 3000);
-                                }
-                            }}
-                            iconName={
-                                diagnosticStatus
-                                    ? "check"
-                                    : diagnosticStatus === false
-                                      ? "x"
-                                      : "clipboardPen"
-                            }
-                        >
-                            出題診断をコピー
-                        </Button>
+                        <LearningDiagnosticCopy
+                            getDiagnostic={getLearningDiagnostic}
+                            label="出題診断をコピー"
+                        />
                     )}
-                {diagnosticStatus !== null && (
-                    <p role="status" className="sr-only">
-                        {diagnosticStatus
-                            ? "出題診断をコピーしました。"
-                            : "コピーできませんでした。ブラウザの権限を確認して再試行してください。"}
-                    </p>
-                )}
                 <Button
                     className="w-full"
                     variant="primary"

@@ -15,9 +15,12 @@ import GameView from "@/components/game/GameView";
 import OfflineMasteryProgress from "@/components/game/OfflineMasteryProgress";
 import type { GameNoticeProps } from "@/components/game/GameNotice";
 import Button from "@/components/ui/Button";
+import LearningDiagnosticCopy from "./LearningDiagnosticCopy";
 import GameSettings from "@/components/settings/GameSettings";
 import { useUserSettings } from "@/components/settings/UserSettingsProvider";
 import posthog from "posthog-js";
+import { captureGame, gameFormat } from "@/lib/analytics/events/game";
+import type { RoomVisibility } from "@/type";
 import {
     applyRecallObservation,
     recordAnswerModeResult,
@@ -53,6 +56,7 @@ import { getEffectiveAnswerMode, getTypingAnswer, getRecognitionChoiceCount, toL
 type Props = {
     room: Room;
     answerMode: OfflineAnswerMode;
+    visibility: RoomVisibility;
 };
 
 const LOCAL_USER_ID = "playground-player";
@@ -161,6 +165,7 @@ const clampTypingDelay = (delayMs: number) =>
 export default function Client({
     room: sourceRoom,
     answerMode: requestedAnswerMode,
+    visibility,
 }: Readonly<Props>) {
     const router = useRouter();
     const answerMode = toLearningAnswerMode(requestedAnswerMode);
@@ -226,6 +231,19 @@ export default function Client({
     const [isSignedIn, setIsSignedIn] = useState(false);
     const userReviewCountRef = useRef(0);
     const initialGameStartedRef = useRef(false);
+    const quitCaptured = useRef(false);
+    const captureQuit = useCallback(() => {
+        if (!initialGameStartedRef.current || quitCaptured.current) return;
+        quitCaptured.current = true;
+        captureGame("game_quited", { mode: "offline", format: gameFormat(requestedAnswerMode), room_id: room.id, visibility });
+    }, [requestedAnswerMode, room.id, visibility]);
+    useEffect(() => {
+        window.addEventListener("pagehide", captureQuit);
+        return () => {
+            window.removeEventListener("pagehide", captureQuit);
+            captureQuit();
+        };
+    }, [captureQuit]);
     const userTypingDelayRef = useRef(DEFAULT_TYPING_DELAY_MS);
     const previousInputAtRef = useRef<number | null>(null);
     const previousInputLengthRef = useRef(0);
@@ -297,7 +315,7 @@ export default function Client({
                 const message =
                     error instanceof Error ? error.message : String(error);
                 console.error("Failed to load playground memory", message);
-                posthog.capture("playground_memory_load_failed", {
+                posthog.capture("memory_load_failed", {
                     room_id: room.id,
                 });
                 initializeFallback(null);
@@ -308,7 +326,7 @@ export default function Client({
             if (loaded.error) {
                 const message = loaded.error.message || "Unknown error";
                 console.error("Failed to load playground memory", message);
-                posthog.capture("playground_memory_load_failed", {
+                posthog.capture("memory_load_failed", {
                     room_id: room.id,
                 });
                 if (loaded.userId) setIsSignedIn(true);
@@ -479,13 +497,10 @@ export default function Client({
 
         initialGameStartedRef.current = true;
         setShowInstructions(false);
-        posthog.capture("playground_game_started", {
-            room_id: room.id,
-            player_count: users.length,
-        });
+        captureGame("game_started", { mode: "offline", format: gameFormat(requestedAnswerMode), room_id: room.id, visibility }, { player_count: users.length });
 
         startGame();
-    }, [items.length, memoryReady, room.id, startGame, users.length]);
+    }, [items.length, memoryReady, room.id, startGame, users.length, requestedAnswerMode, visibility]);
 
     useEffect(() => {
         if (
@@ -563,7 +578,7 @@ export default function Client({
                 currentStruggle?.suspendedUntil != null &&
                 currentStruggle.suspendedUntil !== previousHoldUntil
             ) {
-                posthog.capture("playground_item_suspended", {
+                posthog.capture("memory_item_suspended", {
                     room_id: room.id,
                     item_id: item.id,
                     suspension_level: currentStruggle.suspensionLevel,
@@ -622,7 +637,8 @@ export default function Client({
                 saveSchedulerState("playground", userId, room.id, scheduler);
             userReviewCountRef.current += 1;
 
-            posthog.capture("playground_item_recalled", {
+            posthog.capture("item_answered", {
+                mode: "offline", format: "typing", visibility,
                 room_id: room.id,
                 item_id: item.id,
                 success: observation.success,
@@ -669,7 +685,7 @@ export default function Client({
                 difficulty_after: nextMemory.difficulty,
             });
         },
-        [room.id, items],
+        [room.id, items, visibility],
     );
 
     const updateAnswerModeMemory = useCallback(
@@ -815,8 +831,13 @@ export default function Client({
                 usedHint,
                 exposureGapAtStartRef.current,
             );
+            posthog.capture("item_answered", {
+                mode: "offline", format: gameFormat(requestedAnswerMode), visibility,
+                room_id: room.id, item_id: item.id,
+                correct: !hadMistake, hint_used: usedHint, duration_ms: responseMs,
+            });
         },
-        [isPaused, room.id, updateAnswerModeMemory, choiceCount],
+        [isPaused, room.id, updateAnswerModeMemory, choiceCount, requestedAnswerMode, visibility],
     );
 
     const handleSuccess = useCallback(() => {
@@ -862,10 +883,6 @@ export default function Client({
         previousInputLengthRef.current = 0;
         setTrackedItem(resolveTurnWithItem(), true);
 
-        posthog.capture(
-            wasAnswerRevealed ? "word_reviewed" : "word_succeeded",
-            { mode: "playground", room_id: room.id },
-        );
     }, [
         isPaused,
         soundEffects,
@@ -1167,6 +1184,7 @@ export default function Client({
                 }}
                 enableRemoteTypingSync={false}
                 onStop={() => {
+                    captureQuit();
                     void flushPendingMemory().finally(() => {
                         startNavigationProgress();
                         router.push(getRoomPath(room));
@@ -1200,6 +1218,29 @@ export default function Client({
                         void flushPendingMemory();
                     }}
                 />
+                {LEARNING_DIAGNOSTICS_ENABLED && (
+                    <LearningDiagnosticCopy
+                        getDiagnostic={() => {
+                            let latestDiagnostic: unknown = null;
+                            try {
+                                const latest = diagnosticJSON(decisionRef.current, masteryGraph, items.map(({ id }) => id));
+                                if (latest) latestDiagnostic = JSON.parse(latest);
+                            } catch {
+                                // An oversized replay must not prevent copying the export.
+                            }
+
+                            return JSON.stringify({
+                                schemaVersion: 2,
+                                roomId: room.id,
+                                items: items.map(({ id, prompt, answer }) => ({ id, prompt, answer })),
+                                memoryModelVersion: MEMORY_MODEL_VERSION,
+                                persistenceFailed: false,
+                                study: [],
+                                latestDiagnostic,
+                            }, null, 2);
+                        }}
+                    />
+                )}
                 <GameSettings
                     getLearningDiagnostic={LEARNING_DIAGNOSTICS_ENABLED ? () =>
                         diagnosticJSON(decisionRef.current, masteryGraph, items.map(item => item.id)) : undefined}

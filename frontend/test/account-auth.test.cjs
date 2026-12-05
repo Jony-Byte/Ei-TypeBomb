@@ -17,6 +17,7 @@ function load(overrides = {}) {
             async (...args) => {
                 calls.push([name, ...args]);
                 return {
+                    data: { user: null },
                     error:
                         name === "signInWithPassword"
                             ? (overrides.signInError ?? null)
@@ -44,19 +45,23 @@ function load(overrides = {}) {
         exports,
         require(id) {
             if (id.endsWith("/db/server"))
-                return { createClient: async () => ({ auth }) };
+                return { createClient: async () => ({ auth, from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: overrides.taken ? { username: "taken" } : null, error: overrides.lookupError ?? null }) }) }) }) }) };
             if (id.endsWith("/password-recovery"))
                 return {
                     PASSWORD_RESET_PATH: "/sign-in/reset-password",
                     hasPasswordRecovery: async () => overrides.recovery === true,
                     clearPasswordRecovery: async () => { recoveryCleared = true; },
                 };
+            if (id === "next/server") return { after: () => {} };
+            if (id.endsWith("/analytics/server")) return { captureAccountEvent: () => {} };
             if (id.endsWith("/validator"))
                 return {
                     validateEmail: (e) =>
                         e.includes("@") ? null : "invalid email",
                     validatePassword: (p) =>
                         p.length >= 8 ? null : "invalid password",
+                    validateUsername: (v) => /^[a-z0-9][a-z0-9_.-]{1,30}[a-z0-9]$/.test(v ?? "") ? null : "invalid username",
+                    validateDisplayName: (v) => typeof v === "string" && v.trim() && v.trim().length <= 50 ? null : "invalid display name",
                 };
             if (id.endsWith("/base-url"))
                 return { getEtbUrl: (path) => "https://etb.example" + path };
@@ -106,7 +111,14 @@ test("signup success has a dedicated screen with no remaining form", () => {
         new URL("../app/(auth)/sign-up/check-email/page.tsx", `file://${__filename}`),
         "utf8",
     );
-    assert.match(form, /else if \(mode === "sign-up"\)\s+router\.replace\("\/sign-up\/check-email"\)/);
+    const layout = readFileSync(
+        new URL("../app/(auth)/sign-up/layout.tsx", `file://${__filename}`),
+        "utf8",
+    );
+    assert.match(layout, /<Navigation>\{children\}<\/Navigation>/);
+    assert.match(form, /const navigate = useNavigation\(\)/);
+    assert.match(form, /navigate\?\.\("\/sign-up\/check-email", "push"/);
+    assert.match(form, /<SlideTransition\s+transitionKey=\{step\}\s+direction=\{direction\}\s+getDistance=\{getAuthSlideDistance\}\s*>\s*<Shell title="サインアップ">\{form\}<\/Shell>\s*<\/SlideTransition>/);
     assert.match(form, /setError\("入力内容が不正確です。"\)/);
     assert.match(page, /<Shell title="メールをご確認ください">/);
     assert.doesNotMatch(page, /AuthForm|<Button/);
@@ -140,7 +152,7 @@ test("invalid mode, email and password never call Auth mutations", async () => {
 test("signup and recovery use trusted ETB callbacks and pass CAPTCHA to Auth", async () => {
     const { submit, calls } = load();
     assert.equal(
-        await submit("sign-up", "a@example.com", "password123", "captcha"),
+        await submit("sign-up", "a@example.com", "password123", "captcha", { username: "new-user", displayName: "New User" }),
         null,
     );
     assert.equal(
@@ -148,6 +160,7 @@ test("signup and recovery use trusted ETB callbacks and pass CAPTCHA to Auth", a
         "https://etb.example/auth/confirm",
     );
     assert.equal(calls[0][1].options.captchaToken, "captcha");
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[0][1].options.data)), { etb_signup_profile: { username: "new-user", display_name: "New User" } });
     assert.equal(
         await submit("recovery", "a@example.com", "", "captcha2"),
         null,
@@ -365,7 +378,9 @@ test("root navigation preserves the full-height game layout and anchors game set
     const nav = read("components/layout/Navigation.tsx");
     const root = read("app/layout.tsx");
     const game = read("components/game/GameView.tsx");
-    assert.match(root, /<main className="[^"]*\bh-dvh\b[^"]*">\s*<Navigation root>/);
+    const frame = read("components/layout/SiteFrame.tsx");
+    assert.match(root, /<main className="[^"]*\bh-dvh\b[^"]*">\s*<SiteFrame>\{children\}<\/SiteFrame>/);
+    assert.match(frame, /<Navigation root>/);
     assert.ok(nav.includes('root ? "h-full min-h-0 shrink-0" : ""'));
     assert.match(nav, /<div ref=\{content\} className=\{root \? "h-full" : undefined\}>/);
     assert.match(game, /w-full h-full\x60\}/);
@@ -403,4 +418,81 @@ test("public sign-in page does not read request-specific search parameters on th
     assert.match(page, /<AuthForm mode="sign-in" \/>/);
     assert.match(form, /getSignInReturnPath\(window\.location\.search\)/);
     assert.match(form, /window\.location\.assign\(returnTo\)/);
+});
+
+test("session reads do not report missing sessions but report real auth failures and remain fail-closed", async () => {
+    const source = ts.transpileModule(
+        readFileSync(new URL("../lib/auth/session.ts", `file://${__filename}`), "utf8"),
+        { compilerOptions: { module: ts.ModuleKind.CommonJS } },
+    ).outputText;
+    const verify = async (error) => {
+        const exports = {}, calls = [];
+        const auth = {
+            getUser: async () => ({ data: { user: { id: "verified" } }, error }),
+            getSession: async () => ({ data: { session: { user: { id: "verified" } } }, error }),
+        };
+        vm.runInNewContext(source, {
+            exports,
+            require(id) {
+                if (id === "react") return { cache: (fn) => fn };
+                if (id.endsWith("/db/server")) return { createClient: async () => ({ auth }) };
+                if (id.endsWith("/server-console")) return { serverError: (...args) => calls.push(args) };
+                throw Error(id);
+            },
+        });
+        assert.equal(await exports.getUser(), error ? null : "verified");
+        assert.equal(await exports.getSession(), error ? undefined : "verified");
+        return calls;
+    };
+    assert.equal((await verify(null)).length, 0);
+    assert.equal((await verify({ name: "AuthSessionMissingError" })).length, 0);
+    for (const error of [
+        { name: "AuthRetryableFetchError", status: 503 },
+        { name: "AuthApiError", code: "refresh_token_not_found", status: 400 },
+        { name: "AuthUnknownError" },
+    ]) {
+        const calls = await verify(error);
+        assert.deepEqual(calls.map((args) => [args[2], args[3]]), [
+            ["AUTH", "auth.get_user"], ["AUTH", "auth.get_session"],
+        ]);
+    }
+});
+
+
+test("signup rejects invalid or unavailable profiles before sending email", async () => {
+    for (const [overrides, profile] of [
+        [{}, undefined],
+        [{}, { username: "bad name", displayName: "Name" }],
+        [{}, { username: "valid-name", displayName: " " }],
+        [{ taken: true }, { username: "valid-name", displayName: "Name" }],
+        [{ lookupError: { message: "offline" } }, { username: "valid-name", displayName: "Name" }],
+    ]) {
+        const { submit, calls } = load(overrides);
+        assert.ok(await submit("sign-up", "a@example.com", "password123", "captcha", profile));
+        assert.equal(calls.length, 0);
+    }
+});
+
+
+test("signup slide measures the Shell content without narrowing its viewport", () => {
+    const read = (path) => readFileSync(new URL("../" + path, `file://${__filename}`), "utf8");
+    const page = read("app/(auth)/sign-up/page.tsx");
+    const slide = read("components/layout/SlideTransition.tsx");
+    assert.match(page, /<AuthForm mode="sign-up" \/>/);
+    assert.doesNotMatch(page, /<Shell/);
+    assert.match(slide, /w-full flex-col overflow-x-clip/);
+    const source = ts.transpileModule(read("components/account/auth-slide-distance.ts"), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS },
+    }).outputText;
+    const exports = {};
+    const window = { matchMedia: () => ({ matches: true }) };
+    new Function("exports", "window", source)(exports, window);
+    const element = { offsetWidth: 1200, querySelector: (selector) => {
+        assert.equal(selector, "[data-navigation-shell-width]");
+        return { offsetWidth: 448 };
+    } };
+    assert.equal(exports.getAuthSlideDistance(element), 448);
+    assert.equal(exports.getAuthSlideDistance({ ...element, querySelector: () => null }), 1200);
+    window.matchMedia = () => ({ matches: false });
+    assert.equal(exports.getAuthSlideDistance({ ...element, offsetWidth: 375 }), 375);
 });

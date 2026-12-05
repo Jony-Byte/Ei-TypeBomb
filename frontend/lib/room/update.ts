@@ -25,7 +25,7 @@ import {
 export type RoomUpdateResult =
     | { status: "saved"; editVersion: number }
     | { status: "conflict" }
-    | { status: "error"; message: string };
+    | { status: "error"; message: string; field?: "link" };
 
 export const updateRoomFromId = async (
     room: Room,
@@ -188,6 +188,7 @@ export const updateRoomFromId = async (
         if (updateError.code === "23505") {
             return {
                 status: "error",
+                field: "link",
                 message: "このリンクはすでに使用されています。",
             };
         }
@@ -230,7 +231,7 @@ export const updateRoomFromId = async (
     posthog.capture({
         distinctId: userId,
         event: "room_updated",
-        properties: { room_id: room.id },
+        properties: { room_id: room.id, visibility: room.visibility ?? prepared.previousVisibility, app: "ei-typebomb" },
     });
     await posthog.shutdown();
 

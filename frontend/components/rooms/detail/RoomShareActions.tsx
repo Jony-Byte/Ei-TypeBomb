@@ -3,15 +3,17 @@
 import { useEffect, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import posthog from "posthog-js";
+import type { RoomVisibility } from "@/type";
 import Button from "@/components/ui/Button";
 import { matchesShortcut } from "@/lib/keyboard-shortcuts";
 
 export default function RoomShareActions({
     roomPath,
-    roomId,
+    roomId, visibility,
 }: {
     roomPath: string;
     roomId: string;
+    visibility: RoomVisibility;
 }) {
     const [isCopied, setIsCopied] = useState(false);
     const [showQrCode, setShowQrCode] = useState(false);
@@ -34,7 +36,7 @@ export default function RoomShareActions({
 
     const handleCopy = async () => {
         await navigator.clipboard.writeText(roomUrl);
-        posthog.capture("room_code_copied", { room_id: roomId });
+        posthog.capture("room_link_copied", { room_id: roomId, visibility });
         setIsCopied(true);
         setTimeout(() => setIsCopied(false), 3000);
     };
@@ -44,7 +46,10 @@ export default function RoomShareActions({
             <div className="flex gap-4 w-full">
                 <Button
                     onClick={() => {
-                        if (!showQrCode) posthog.capture("room_qr_opened", { room_id: roomId });
+                        if (!showQrCode)
+                            posthog.capture("room_qr_opened", {
+                                room_id: roomId, visibility,
+                            });
                         setShowQrCode(true);
                     }}
                     iconName="qrCode"
@@ -87,7 +92,7 @@ export default function RoomShareActions({
                     />
                     <div className="w-64 lg:w-0.5 h-0.5 lg:h-64 bg-(--color-border) shrink-0"></div>
                     <div className="flex items-center justify-center">
-                        <div className="font-bold bg-(--color-background-secondary) px-4 py-2 rounded-lg font-mono text-center tracking-wider leading-normal text-3xl sm:text-4xl">
+                        <div className="font-bold bg-(--color-background-secondary) px-4 py-2 rounded-lg font-mono text-center tracking-wider leading-normal wrap-anywhere text-3xl sm:text-4xl">
                             {roomUrl}
                         </div>
                     </div>

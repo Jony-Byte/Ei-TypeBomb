@@ -5,6 +5,7 @@ import {
     useEffect,
     useLayoutEffect,
     useMemo,
+    useRef,
     useState,
 } from "react";
 import { usePathname, useRouter } from "next/navigation";
@@ -20,27 +21,28 @@ import { useRoomNavigation } from "@/components/layout/RoomNavigation";
 import Input from "@/components/ui/Input";
 import { View } from "@/type";
 import { getEditableRoomIds, selectRoomsForView } from "@/lib/room/list-view";
-import { useRoomListViewer } from "@/components/rooms/RoomListViewerProvider";
+import { useRoomListViewer, type FeedCurrentUser } from "@/components/rooms/RoomListViewerProvider";
 import { getRoomListNavigationItems } from "@/lib/room/list-navigation";
 import type { RoomListSelection } from "@/lib/room/list-return";
 
 const EMPTY_SAVED_ROOM_IDS: string[] = [];
-
-type CurrentUser = {
-    id: string;
-    email: string | null;
-    displayName: string | null;
-};
 
 type Props = {
     publicRooms: Room[];
     myRooms: Room[];
     savedRooms?: Room[];
     initialView: View;
-    currentUser: CurrentUser | null;
+    currentUser: FeedCurrentUser | null;
     initialSavedRoomIds: string[] | null;
     /** Public ISR pages hydrate account-only controls from a private endpoint. */
     deferViewer?: boolean;
+    profile?: {
+        username: string;
+        displayName: string;
+        bio: string;
+        ownerId?: string;
+        rooms: Room[];
+    };
 };
 
 export default function RoomList(props: Props) {
@@ -49,7 +51,7 @@ export default function RoomList(props: Props) {
     const selection = pathname ? navigation?.listReturn(pathname) : undefined;
     return (
         <RoomListContent
-            key={props.initialView + ":" + (selection?.keyword ?? "")}
+            key={(props.profile?.username ?? props.initialView) + ":" + (selection?.keyword ?? "")}
             {...props}
             returnSelection={selection}
         />
@@ -64,6 +66,7 @@ function RoomListContent({
     currentUser: initialCurrentUser,
     initialSavedRoomIds,
     deferViewer = false,
+    profile,
     returnSelection,
 }: Props & { returnSelection?: RoomListSelection }) {
     const router = useRouter();
@@ -74,6 +77,76 @@ function RoomListContent({
     const [keyword, setKeyword] = useState(
         () => returnSelection?.keyword ?? "",
     );
+    const semanticSearch = view === "recommended" || view === "latest";
+    const [rankedIds, setRankedIds] = useState<string[] | null>(null);
+    const [fallbackQuery, setFallbackQuery] = useState("");
+    const [searching, setSearching] = useState(false);
+    const activeSearch = useRef<AbortController | null>(null);
+    useEffect(() => () => activeSearch.current?.abort(), []);
+
+    const search = async () => {
+        activeSearch.current?.abort();
+        const query = keyword.trim();
+        if (!query) {
+            setRankedIds(null);
+            setFallbackQuery("");
+            setSearching(false);
+            return;
+        }
+        const controller = new AbortController();
+        activeSearch.current = controller;
+        setSearching(true);
+        try {
+            const response = await fetch("/api/room-search", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ query }),
+                signal: controller.signal,
+                cache: "no-store",
+            });
+            const result = await response.json();
+            if (controller.signal.aborted) return;
+            if (!response.ok) {
+                throw new Error(
+                    result?.error || "ルームのAI検索に失敗しました。",
+                    {
+                        cause: {
+                            status: response.status,
+                            code: result?.code,
+                            requestId: result?.requestId,
+                        },
+                    },
+                );
+            }
+            if (result?.mode === "keyword") {
+                console.info("[room-search] キーワード検索に切り替えました。", {
+                    retryAfterSeconds: result.retryAfter,
+                });
+                setRankedIds(null);
+                setFallbackQuery(query);
+            } else {
+                if (
+                    !Array.isArray(result?.ids) ||
+                    !result.ids.every((id: unknown) => typeof id === "string")
+                ) {
+                    throw new Error("ルームのAI検索の応答形式が不正です。");
+                }
+                setFallbackQuery("");
+                setRankedIds(result.ids);
+            }
+        } catch (error) {
+            if (!controller.signal.aborted) {
+                console.warn(
+                    "[room-search] AI検索に失敗したため、キーワード検索に切り替えました。",
+                    error,
+                );
+                setRankedIds(null);
+                setFallbackQuery(query);
+            }
+        } finally {
+            if (!controller.signal.aborted) setSearching(false);
+        }
+    };
     // Keep typing responsive even when many rooms match the search.
     const deferredKeyword = useDeferredValue(keyword);
     const { snapshot, ensureLoaded, reconcile, toggleSaved } =
@@ -102,6 +175,8 @@ function RoomListContent({
     const currentUser = useServerViewer
         ? initialCurrentUser
         : snapshot.currentUser;
+    const currentUserId = currentUser?.id ?? null;
+    const isOwnProfile = Boolean(profile?.ownerId && profile.ownerId === currentUserId);
     const myRooms = useMemo(() => {
         if (!currentUser) return [];
         if (!deferViewer && currentUser.id === initialCurrentUser?.id)
@@ -126,18 +201,35 @@ function RoomListContent({
     const navigationItems = getRoomListNavigationItems(!!currentUser);
 
     const roomsInView = useMemo(
-        () =>
-            selectRoomsForView({
+        () => {
+            if (profile) {
+                return isOwnProfile
+                    ? profile.rooms
+                    : profile.rooms.filter((room) => room.visibility === "public");
+            }
+            return selectRoomsForView({
                 view,
                 publicRooms,
                 myRooms,
                 savedRoomIds,
-                savedRooms: currentUser && currentUser.id === initialCurrentUser?.id
-                    ? initialSavedRooms
-                    : [],
-                currentUserId: currentUser?.id ?? null,
-            }),
-        [view, publicRooms, myRooms, savedRoomIds, initialSavedRooms, currentUser?.id, initialCurrentUser?.id],
+                savedRooms:
+                    currentUserId === initialCurrentUser?.id
+                        ? initialSavedRooms
+                        : [],
+                currentUserId,
+            });
+        },
+        [
+            view,
+            publicRooms,
+            myRooms,
+            savedRoomIds,
+            initialSavedRooms,
+            currentUserId,
+            initialCurrentUser?.id,
+            profile,
+            isOwnProfile,
+        ],
     );
 
     const editableRoomIds = useMemo(
@@ -146,7 +238,14 @@ function RoomListContent({
     );
 
     const filteredRooms = useMemo(() => {
-        const query = deferredKeyword.trim().toLowerCase();
+        if (semanticSearch && !fallbackQuery) {
+            if (!rankedIds) return roomsInView;
+            const byId = new Map(roomsInView.map((room) => [room.id, room]));
+            return rankedIds.flatMap((id) => byId.get(id) ?? []);
+        }
+        const query = (semanticSearch ? fallbackQuery : deferredKeyword)
+            .trim()
+            .toLowerCase();
 
         return roomsInView.filter((room) => {
             if (!query) return true;
@@ -163,7 +262,13 @@ function RoomListContent({
 
             return searchableText.includes(query);
         });
-    }, [roomsInView, deferredKeyword]);
+    }, [
+        roomsInView,
+        deferredKeyword,
+        semanticSearch,
+        rankedIds,
+        fallbackQuery,
+    ]);
 
     const listReady =
         !returnSelection || (!viewerLoading && deferredKeyword === keyword);
@@ -210,7 +315,8 @@ function RoomListContent({
         setCreateError("");
         try {
             const editor = await createNewRoom();
-            if (!editor) throw new Error("Room creation returned no editor URL");
+            if (!editor)
+                throw new Error("Room creation returned no editor URL");
             startNavigationProgress();
             navigation?.rememberSelection({
                 keyword: deferredKeyword,
@@ -232,25 +338,61 @@ function RoomListContent({
         "おすすめ";
 
     return (
-        <Shell size="xlarge" title={viewTitle}>
+        <Shell size="xlarge" title={profile?.displayName ?? viewTitle}>
+            {profile && (
+                <div className="flex w-full flex-col gap-4">
+                    <p className="font-mono text-xl">@{profile.username}</p>
+                    {profile.bio && (
+                        <p className="whitespace-pre-wrap wrap-anywhere">{profile.bio}</p>
+                    )}
+                </div>
+            )}
             <div className="flex w-full items-center justify-between gap-4">
-                <Input
-                    value={keyword}
-                    onChange={(event) => setKeyword(event.target.value)}
-                    label="ルームを検索"
-                    autoComplete="off"
-                />
-                <Button
-                    onClick={addRoom}
-                    loading={creating}
-                    disabled={viewerLoading || viewerError}
-                    padding="large"
-                    variant="primary"
-                    iconName="plus"
-                    className="w-fit shrink-0"
+                <form
+                    className="flex min-w-0 flex-1 items-center gap-4"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        if (semanticSearch) void search();
+                    }}
                 >
-                    新規作成
-                </Button>
+                    <Input
+                        value={keyword}
+                        label="ルームを検索"
+                        autoComplete="off"
+                        onChange={(event) => {
+                            setKeyword(event.target.value);
+                            if (!event.target.value.trim()) {
+                                activeSearch.current?.abort();
+                                setSearching(false);
+                                setRankedIds(null);
+                                setFallbackQuery("");
+                            }
+                        }}
+                    />
+                    {semanticSearch && (
+                        <Button
+                            disabled={!keyword}
+                            type="submit"
+                            variant="primary"
+                            loading={searching}
+                            iconName="search"
+                            className="shrink-0"
+                            padding="large"
+                        />
+                    )}
+                </form>
+                {(!profile || isOwnProfile) && (
+                    <Button
+                        onClick={addRoom}
+                        loading={creating}
+                        disabled={viewerLoading || viewerError}
+                        padding="large"
+                        iconName="plus"
+                        className="w-fit shrink-0"
+                    >
+                        {!semanticSearch && "新規作成"}
+                    </Button>
+                )}
             </div>
 
             {createError && (
@@ -265,7 +407,9 @@ function RoomListContent({
             >
                 {filteredRooms.length > 0 ? (
                     <RoomGrid
-                        key={view + ":" + deferredKeyword}
+                        key={
+                            semanticSearch ? view : view + ":" + deferredKeyword
+                        }
                         rooms={filteredRooms}
                         restoreRoomId={returnSelection?.roomId}
                         onRoomNavigate={onRoomNavigate}
@@ -276,7 +420,11 @@ function RoomListContent({
                         }
                     />
                 ) : (
-                    <div>ルームが見つかりません。</div>
+                    <div>
+                        {profile && !isOwnProfile && !deferredKeyword.trim()
+                            ? "公開ルームはありません。"
+                            : "ルームが見つかりません。"}
+                    </div>
                 )}
             </div>
         </Shell>

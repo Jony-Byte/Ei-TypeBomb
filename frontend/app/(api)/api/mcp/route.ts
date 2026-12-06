@@ -7,7 +7,6 @@ import {
 import { getEtbUrl } from "@/lib/config/base-url";
 import { getRoomPath, parseRoomPath } from "@/lib/room/urls";
 import { getRoomOwnerProfile } from "@/lib/profile/public-profiles";
-import { canAccessBeta } from "@/lib/beta-access";
 import {
     authenticateMcpRequest,
     unauthorizedMcpResponse,
@@ -511,7 +510,6 @@ async function callTool(
         const insert: JsonRecord = {
             id,
             user_id: userId,
-            link: id,
             items: [],
             visibility: "unlisted",
             ...patch,
@@ -532,7 +530,7 @@ async function callTool(
 
         insert.items = await prepareItemReadings(insert.items as Item[]);
         const { data, error: insertError } = await supabase
-            .from("ei_typebomb_rooms")
+            .from("rooms")
             .insert(insert)
             .select(ROOM_FIELDS)
             .single();
@@ -576,7 +574,7 @@ async function callTool(
 
         if (isUuid) {
             const { data, error } = await supabase
-                .from("ei_typebomb_rooms")
+                .from("rooms")
                 .select(ROOM_FIELDS)
                 .eq("user_id", userId)
                 .eq("id", identifier)
@@ -594,7 +592,7 @@ async function callTool(
 
         if (!room) {
             const { data, error } = await supabase
-                .from("ei_typebomb_rooms")
+                .from("rooms")
                 .select(ROOM_FIELDS)
                 .eq("user_id", userId)
                 .eq("link", identifier)
@@ -675,7 +673,7 @@ async function callTool(
         }
 
         const { data, error: updateError } = await supabase
-            .from("ei_typebomb_rooms")
+            .from("rooms")
             .update(patch)
             .eq("edit_version", prepared.editVersion)
             .eq("id", roomId)
@@ -706,18 +704,6 @@ async function callTool(
 export async function POST(request: NextRequest) {
     const principal = await authenticateMcpRequest(request);
     if (!principal) return unauthorizedMcpResponse(request);
-    if (!(await canAccessBeta(principal.userId))) {
-        return NextResponse.json(
-            { error: "Beta tester access required" },
-            {
-                status: 403,
-                headers: {
-                    "Access-Control-Allow-Origin": "*",
-                    "Cache-Control": "no-store",
-                },
-            },
-        );
-    }
 
     const contentType = request.headers.get("content-type") ?? "";
     if (!contentType.toLowerCase().includes("application/json")) {
@@ -858,18 +844,6 @@ export async function POST(request: NextRequest) {
 export async function GET(request: NextRequest) {
     const principal = await authenticateMcpRequest(request);
     if (!principal) return unauthorizedMcpResponse(request);
-    if (!(await canAccessBeta(principal.userId))) {
-        return NextResponse.json(
-            { error: "Beta tester access required" },
-            {
-                status: 403,
-                headers: {
-                    "Access-Control-Allow-Origin": "*",
-                    "Cache-Control": "no-store",
-                },
-            },
-        );
-    }
 
     return new NextResponse(null, {
         status: 405,
@@ -880,18 +854,6 @@ export async function GET(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
     const principal = await authenticateMcpRequest(request);
     if (!principal) return unauthorizedMcpResponse(request);
-    if (!(await canAccessBeta(principal.userId))) {
-        return NextResponse.json(
-            { error: "Beta tester access required" },
-            {
-                status: 403,
-                headers: {
-                    "Access-Control-Allow-Origin": "*",
-                    "Cache-Control": "no-store",
-                },
-            },
-        );
-    }
 
     return new NextResponse(null, {
         status: 405,

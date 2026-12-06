@@ -1,3 +1,8 @@
+import {
+    DISABLABLE_FORMATS,
+    isDisabledFormats,
+    orderedDisabledFormats,
+} from "../../../../../backend/shared/study-formats";
 import { ROOM_ITEMS_SELECT } from "../../../../../backend/shared/room";
 import { PostHogMCP } from "@posthog/mcp";
 import { getMcpPresentation } from "@/lib/mcp/descriptions";
@@ -8,6 +13,7 @@ import {
 import { getEtbUrl } from "@/lib/config/base-url";
 import { getRoomPath, parseRoomPath } from "@/lib/room/urls";
 import { getRoomOwnerProfile } from "@/lib/profile/public-profiles";
+import { PROFILE_SETUP_PATH } from "@/lib/profile/setup-path";
 import {
     authenticateMcpRequest,
     unauthorizedMcpResponse,
@@ -70,7 +76,7 @@ async function flushAnalytics() {
 
 const MAX_BODY_BYTES = 32 * 1024;
 const ROOM_FIELDS =
-    "id, link, title, explanation, max_players, bomb_count, game_duration, visibility, password, created_at, updated_at, edit_version";
+    "id, link, title, explanation, max_players, bomb_count, disabled_formats, game_duration, visibility, password, created_at, updated_at, edit_version";
 const ROOM_READ_FIELDS = `${ROOM_FIELDS}, ${ROOM_ITEMS_SELECT}`;
 
 type JsonRpcId = string | number;
@@ -198,6 +204,12 @@ const roomProperties = {
     },
     max_players: { type: "integer", minimum: 2, maximum: 16 },
     bomb_count: { type: "integer", minimum: 1, maximum: 4 },
+    disabled_formats: {
+        type: "array",
+        items: { type: "string", enum: DISABLABLE_FORMATS },
+        uniqueItems: true,
+        description: "無効にする学習形式。カードは常に有効。空配列ですべて有効。",
+    },
     game_duration: { type: "integer", minimum: 1, maximum: 2147473 },
     password: { type: "string", minLength: 8, maxLength: 64 },
     link: {
@@ -377,6 +389,12 @@ function validateRoomPatch(input: JsonRecord): {
         patch.bomb_count = value;
     }
 
+    if (input.disabled_formats !== undefined) {
+        if (!isDisabledFormats(input.disabled_formats))
+            return { patch, error: "学習形式の設定が不正です。" };
+        patch.disabled_formats = orderedDisabledFormats(input.disabled_formats);
+    }
+
     if (input.visibility !== undefined) {
         if (
             !["public", "unlisted", "private"].includes(
@@ -508,6 +526,12 @@ async function callTool(
         const { patch, error } = validateRoomPatch(args);
         if (error) return toolError(error);
 
+        const profile = await getOwnerProfile();
+        if (!profile) return toolError(
+            "ルームを作成する前にプロフィールを設定してください: " + getEtbUrl(PROFILE_SETUP_PATH),
+            "PROFILE_REQUIRED",
+        );
+
         const id = crypto.randomUUID();
         const insert: JsonRecord = {
             items: [],
@@ -552,7 +576,7 @@ async function callTool(
         revalidateRoomContent();
         return toolResult({
             room: presentRoom(data as unknown as JsonRecord),
-            url: getOwnedRoomUrl(data, (await getOwnerProfile().catch(() => null))?.username),
+            url: getOwnedRoomUrl(data, profile.username),
         });
     }
 

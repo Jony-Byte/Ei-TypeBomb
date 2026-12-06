@@ -21,10 +21,11 @@ function load(file, dependencies, globals = {}) {
     return exports;
 }
 
-const roomColumns = load("../backend/shared/room.ts", {});
+const studyFormats = require("../../backend/shared/study-formats.ts");
+const roomColumns = load("../backend/shared/room.ts", { "./study-formats": studyFormats });
 
 function editor({ user = "owner", owner = "owner", version = 3, busy = false,
-    race = false, lookupError = false } = {}) {
+    race = false, lookupError = false, profile = { username: "owner.profile" } } = {}) {
     const calls = [], writes = [], telemetry = [];
     let filters = {}, writing = false;
     const db = {
@@ -35,7 +36,10 @@ function editor({ user = "owner", owner = "owner", version = 3, busy = false,
             assert.ok(args.p_patch.items instanceof Array || Array.isArray(args.p_patch.items));
             writes.push({ ...args.p_patch });
             calls.push("write");
-            return { data: race ? null : { id: "room", edit_version: 4, link: args.p_patch.link ?? "custom-room" } };
+            return { data: race ? null : {
+                id: "room", edit_version: 4, link: args.p_patch.link ?? "custom-room",
+                disabled_formats: args.p_patch.disabled_formats ?? ["typing"],
+            } };
         },
         from(table) {
         assert.equal(table, "rooms");
@@ -57,7 +61,7 @@ function editor({ user = "owner", owner = "owner", version = 3, busy = false,
                     return { data: race ? null : { id: "room", edit_version: 4 } };
                 }
                 return { data: (filters.id === "room" || filters.link === "custom-room") && filters.user_id === owner
-                    ? { id: "room", link: "custom-room", items: [], edit_version: version } : null,
+                    ? { id: "room", link: "custom-room", items: [], edit_version: version, disabled_formats: ["typing"] } : null,
                     error: lookupError ? Error("database unavailable") : null };
             },
         };
@@ -75,6 +79,7 @@ function editor({ user = "owner", owner = "owner", version = 3, busy = false,
         "../auth/validator": validators,
     });
     const action = load("lib/room/update.ts", {
+        "../../../backend/shared/study-formats": studyFormats,
         "./prepare-update": prepared,
         "./partial-update": partial,
         "./revalidate": { revalidateRoomContent() { calls.push("revalidate"); } },
@@ -100,6 +105,7 @@ function editor({ user = "owner", owner = "owner", version = 3, busy = false,
     });
     const route = load("app/(api)/api/mcp/route.ts", {
         "../../../../../backend/shared/room": roomColumns,
+        "../../../../../backend/shared/study-formats": studyFormats,
         "@posthog/mcp": { PostHogMCP: class extends require("@posthog/mcp").PostHogMCP {
             captureToolCall(event) { telemetry.push(event); }
             captureToolsList() {}
@@ -108,7 +114,8 @@ function editor({ user = "owner", owner = "owner", version = 3, busy = false,
         "@/lib/mcp/descriptions": { getMcpPresentation: async (tools, instructions) => ({ tools, instructions }) },
         "@/lib/room/item-limits.mjs": require("../lib/room/item-limits.mjs"),
         "@/lib/room/urls": load("lib/room/urls.ts", {}),
-        "@/lib/profile/public-profiles": { getRoomOwnerProfile: async () => ({ username: "owner.profile" }) },
+        "@/lib/profile/public-profiles": { getRoomOwnerProfile: async () => profile },
+        "@/lib/profile/setup-path": load("lib/profile/setup-path.ts", {}),
         "@/lib/config/base-url": { getEtbUrl: (p) => "https://ei-typebomb.com" + p },
         "@/lib/mcp/oauth": {
             authenticateMcpRequest: async () => user ? { userId: user } : null,
@@ -413,4 +420,40 @@ test("room link validation matches the database format and preserves reserved pa
         assert.equal(schema.maxLength, 64);
         assert.equal(schema.pattern, ROOM_LINK_PATTERN);
     }
+});
+
+test("editor and MCP write valid restrictions, preserve omissions and reject invalid arrays", async () => {
+    const valid = editor();
+    assert.equal((await valid.update({ id: "room", disabledFormats: ["typing"] }, 3)).status, "saved");
+    assert.deepEqual(Array.from(valid.writes[0].disabled_formats), ["typing"]);
+    assert.ok(valid.calls.some((call) => call.startsWith("invalidate-room:room,custom-room")));
+    assert.equal((await valid.update({ id: "room", title: "Unrelated edit" }, 3)).status, "saved");
+    assert.equal("disabled_formats" in valid.writes[1], false);
+
+    const created = await valid.mcp({ disabled_formats: ["multiple_choice"] }, "create_room");
+    assert.equal(created.result.isError, undefined);
+    assert.deepEqual(Array.from(created.result.structuredContent.room.disabled_formats), ["multiple_choice"]);
+
+    const updated = await valid.mcp({ room_id: "room", disabled_formats: [] });
+    assert.equal(updated.result.isError, undefined);
+    assert.deepEqual(Array.from(updated.result.structuredContent.room.disabled_formats), []);
+    const loaded = await valid.mcp({ room_identifier: "custom-room" }, "get_room");
+    assert.deepEqual(loaded.result.structuredContent.room.disabled_formats, ["typing"]);
+
+    for (const value of [null, "typing", ["flashcard"], ["typing", "typing"], [null]]) {
+        const invalid = editor();
+        assert.equal((await invalid.update({ id: "room", disabledFormats: value }, 3)).status, "error");
+        assert.equal((await invalid.mcp({ room_id: "room", disabled_formats: value })).result.isError, true);
+        assert.equal(invalid.writes.length, 0);
+    }
+});
+
+test("MCP refuses to create a room without a profile before hashing or writing", async () => {
+    const h = editor({ profile: null });
+    const response = await h.mcp({ visibility: "private", password: "password123" }, "create_room");
+    assert.equal(response.result.isError, true);
+    assert.match(response.result.content[0].text, /https:\/\/ei-typebomb\.com\/sign-up\/profile/);
+    assert.equal(h.telemetry[0].properties.$etb_error_code, "PROFILE_REQUIRED");
+    assert.ok(!h.calls.includes("hash"));
+    assert.equal(h.writes.length, 0);
 });

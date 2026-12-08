@@ -11,18 +11,9 @@ import {
     type ReactNode,
 } from "react";
 import "./navigation.css";
-import {
-    slideFrames,
-    getSlideMotion,
-    prefersReducedMotion,
-} from "./slide-motion";
-import {
-    animateSlideEntrance,
-    beginNativeSlideCursor,
-    endNativeSlideCursor,
-} from "./slide-cursor";
+import { startNavigationSlide, type NavigationSlide } from "./navigation-slide";
 import RoomNavigation, { useRoomNavigation } from "./RoomNavigation";
-import { getNavigationViewport, navigationWidth } from "./page-snapshot";
+import { getNavigationViewport } from "./page-snapshot";
 
 export type NavigationDirection = "push" | "pop";
 export type NavigationTransition = "slide" | "morph";
@@ -37,15 +28,8 @@ type Navigate = (
 
 type Request = {
     target: string;
-    direction: NavigationDirection;
-    timer?: ReturnType<typeof setTimeout>;
-    complete?: () => void;
-    transition?: ViewTransition;
-    viewport?: HTMLElement;
+    slide: NavigationSlide;
 };
-
-// View transitions are document-wide, even when Navigation providers are nested.
-let documentTransition: { request: Request; cancel: () => void } | null = null;
 
 const NavigationContext = createContext<Navigate | null>(null);
 const RootNavigationContext = createContext<Navigate | null>(null);
@@ -56,26 +40,10 @@ export function useEditorBack() {
 }
 const normalize = (path: string) => path.replace(/\/+$/, "") || "/";
 
-function releaseDocumentTransition(request: Request) {
-    if (documentTransition?.request !== request) return;
-    documentTransition = null;
-    const root = document.documentElement;
-    delete root.dataset.etbNavigation;
-    root.style.removeProperty("--etb-navigation-old-width");
-    root.style.removeProperty("--etb-navigation-new-width");
-    endNativeSlideCursor();
-}
-
 export function useNavigation(scope: "local" | "root" = "local") {
     const local = useContext(NavigationContext);
     const root = useContext(RootNavigationContext);
     return scope === "root" ? root : (local ?? root);
-}
-
-function stop(request: Request, skip = false) {
-    clearTimeout(request.timer);
-    if (skip) request.transition?.skipTransition();
-    request.complete?.();
 }
 
 export default function Navigation({
@@ -91,23 +59,14 @@ export default function Navigation({
     const pathname = usePathname();
     const viewport = useRef<HTMLDivElement>(null);
     const pending = useRef<Request | null>(null);
-    const active = useRef<Request | null>(null);
-    const animation = useRef<Animation | null>(null);
+    const active = useRef<NavigationSlide | null>(null);
     const rooms = useRoomNavigation();
     const roomRoot = useRef<RoomNavigation>(null);
 
     function cancel() {
-        if (pending.current) stop(pending.current, true);
         pending.current = null;
-        const request = active.current;
+        active.current?.cancel();
         active.current = null;
-        if (request) {
-            stop(request, true);
-            releaseDocumentTransition(request);
-            request.viewport?.style.removeProperty("view-transition-name");
-        }
-        animation.current?.cancel();
-        animation.current = null;
     }
 
     const contentViewport = useCallback(() => {
@@ -149,117 +108,28 @@ export default function Navigation({
         const request = pending.current;
         if (!request || !pathname) return;
         pending.current = null;
-        const matches = normalize(pathname) === request.target;
-        const node = contentViewport();
-        const width = node ? navigationWidth(node) : 0;
-        if (matches && request.transition && node && width > 0) {
-            if (request.viewport !== node) {
-                request.viewport?.style.removeProperty("view-transition-name");
-                node.style.viewTransitionName = "etb-navigation-content";
-                request.viewport = node;
-            }
-            document.documentElement.style.setProperty(
-                "--etb-navigation-new-width",
-                `${width}px`,
-            );
-        }
-        if (matches && request.transition) beginNativeSlideCursor();
-        stop(request, !matches);
-        if (request.transition || !matches || prefersReducedMotion()) return;
-
-        // Older browsers still get a directional entrance without snapshots.
-        const content = node?.firstElementChild;
-        if (!width || !(content instanceof HTMLElement)) return;
-        animation.current?.cancel();
-        const { timing, offset } = getSlideMotion();
-        animation.current = animateSlideEntrance(
-            content,
-            slideFrames(
-                request.direction === "push" ? "push-in" : "under-in",
-                width,
-                offset,
-            ),
-            timing,
-        );
+        if (normalize(pathname) === request.target) request.slide.commit(contentViewport());
+        else request.slide.cancel();
     }, [contentViewport, pathname]);
 
     const navigate: Navigate = (href, direction, preventDefault, options) => {
         const source = options?.source;
+        // The room history coordinator owns scroll restoration and morphs,
+        // but invokes the same slide engine as every other route.
+        cancel();
         if ((rooms ?? roomRoot.current)?.navigate(href, direction, source)) {
-            documentTransition?.cancel();
             preventDefault();
             return;
         }
-        cancel();
         const node = contentViewport();
-        if (!node || prefersReducedMotion() || options) return;
+        if (!node || options) return;
         const url = new URL(href, window.location.href);
         const target = normalize(url.pathname);
-        if (
-            url.origin !== window.location.origin ||
-            target === normalize(window.location.pathname)
-        )
-            return;
-        const request: Request = { target, direction };
-        pending.current = request;
-
-        if (typeof document.startViewTransition === "function") {
-            // Retire the old owner synchronously before assigning any shared names.
-            documentTransition?.cancel();
-            documentTransition = { request, cancel };
-            request.viewport = node;
-            const root = document.documentElement;
-            const width = navigationWidth(node);
-            if (width > 0) {
-                root.style.setProperty(
-                    "--etb-navigation-old-width",
-                    `${width}px`,
-                );
-                root.style.setProperty(
-                    "--etb-navigation-new-width",
-                    `${width}px`,
-                );
-            }
-            node.style.viewTransitionName = "etb-navigation-content";
-            root.dataset.etbNavigation = direction;
-            active.current = request;
-            try {
-                const transition = document.startViewTransition(async () => {
-                    if (pending.current !== request) return;
-                    const committed = new Promise<void>((resolve) => {
-                        request.complete = resolve;
-                        // Do not freeze the old screen during a slow server response.
-                        request.timer = setTimeout(() => {
-                            if (pending.current === request)
-                                pending.current = null;
-                            stop(request, true);
-                        }, 500);
-                    });
-                    router.push(href);
-                    await committed;
-                });
-                request.transition = transition;
-                preventDefault();
-                const cleanup = () => {
-                    if (active.current !== request) return;
-                    active.current = null;
-                    releaseDocumentTransition(request);
-                    request.viewport?.style.removeProperty("view-transition-name");
-                };
-                void transition.ready.catch(() => {});
-                void transition.finished.then(cleanup, cleanup);
-                return;
-            } catch {
-                active.current = null;
-                releaseDocumentTransition(request);
-                node.style.viewTransitionName = "";
-            }
-        }
-
-        // Keep Next Link's native navigation/prefetch behavior in the fallback.
-        request.timer = setTimeout(() => {
-            if (pending.current === request) pending.current = null;
-        }, 5000);
+        if (url.origin !== window.location.origin || target === normalize(window.location.pathname)) return;
+        const slide = startNavigationSlide(node, direction, () => router.push(href));
+        active.current = slide;
+        pending.current = { target, slide };
+        preventDefault();
     };
 
     const Context = root ? RootNavigationContext : NavigationContext;

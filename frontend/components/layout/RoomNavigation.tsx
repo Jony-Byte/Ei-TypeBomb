@@ -5,9 +5,9 @@ import { getRoomListNavigationItems } from "@/lib/room/list-navigation";
 
 import { Component, createContext, useContext, type ReactNode, type RefObject } from "react";
 import { capturePageMorph, type PageMorph } from "./page-morph";
-import { animateSlideEntrance } from "./slide-cursor";
-import { getNavigationViewport, navigationWidth } from "./page-snapshot";
-import { getSlideMotion, prefersReducedMotion, slideFrames } from "./slide-motion";
+import { startNavigationSlide, type NavigationSlide } from "./navigation-slide";
+import { getNavigationViewport } from "./page-snapshot";
+import { prefersReducedMotion } from "./slide-motion";
 import { centerRoomListCard, type RoomListSelection } from "@/lib/room/list-return";
 import type { NavigationDirection } from "./Navigation";
 
@@ -74,6 +74,7 @@ export default class RoomNavigation extends Component<Props> {
     private request?: Request;
     private waiting?: Commit;
     private disposeAnimation?: () => void;
+    private slide?: { path: string; transition: NavigationSlide };
     private sequence = 0;
 
     componentDidMount() {
@@ -153,10 +154,38 @@ export default class RoomNavigation extends Component<Props> {
         this.disposeAnimation = undefined;
     }
 
-    private cancel() {
+    private cancel(preserveSlide = false) {
         this.request = undefined;
         this.waiting = undefined;
         this.clearVisual();
+        if (!preserveSlide) {
+            this.slide?.transition.cancel();
+            this.slide = undefined;
+        }
+    }
+
+    private isSlide(request: Request) {
+        return request.slide || request.from.kind === "editor" || isEditor(request.path);
+    }
+
+    private startSlide(path: string, direction: NavigationDirection, navigate: () => void) {
+        const viewport = this.contentViewport();
+        if (!viewport) {
+            navigate();
+            return;
+        }
+        this.slide = { path, transition: startNavigationSlide(viewport, direction, navigate) };
+    }
+
+    private backToPrevious() {
+        const from = this.current;
+        const previous = from?.previous;
+        this.cancel();
+        if (from && previous && (from.kind === "editor" || previous.kind === "editor" ||
+            getProfileUsername(from.path.slice(1)) !== null)) {
+            const path = from.editedRoom?.path ?? previous.path;
+            this.startSlide(path, "pop", this.props.back);
+        } else this.props.back();
     }
 
     private onLinkClick = (event: MouseEvent) => {
@@ -175,7 +204,8 @@ export default class RoomNavigation extends Component<Props> {
         const from = this.current;
         const path = normalize(window.location.pathname);
         const history = this.entries.get(event.state?.[historyKey]);
-        this.cancel();
+        const renamedPath = from?.kind === "editor" ? from.editedRoom?.path : undefined;
+        this.cancel(Boolean(this.slide && (this.slide.path === path || this.slide.path === renamedPath)));
         if (!from || history === from) return;
         from.top = window.scrollY;
         if (!history?.kind || history.path !== path) return;
@@ -186,17 +216,25 @@ export default class RoomNavigation extends Component<Props> {
             path !== edited.path) {
             history.path = edited.path;
             this.request = { path: edited.path, from, history, direction: "pop" };
-            this.props.replace(edited.path + window.location.search, { scroll: false });
+            const replace = () => this.props.replace(edited.path + window.location.search, { scroll: false });
+            if (this.slide) replace();
+            else this.startSlide(edited.path, "pop", replace);
             return;
         }
         const center = history.kind === "list" && from.previous === history && !!from.selectedRoom?.roomId;
         this.request = {
             path, from, history, center,
             direction: from.id > history.id ? "pop" : "push",
+            slide: getProfileUsername(from.path.slice(1)) !== null && history.kind === "detail",
             selection: history.kind === "list"
                 ? center ? from.selectedRoom : history.selection ?? history.returnSelection
                 : undefined,
         };
+        if (this.isSlide(this.request) && !this.slide) {
+            // A browser history action already changed the URL. Capture before
+            // React commits the destination; in-app back captures even earlier.
+            this.startSlide(path, this.request.direction, () => {});
+        }
     };
 
     navigate = (target: string, direction: NavigationDirection, source?: HTMLElement) => {
@@ -205,8 +243,7 @@ export default class RoomNavigation extends Component<Props> {
         const path = normalize(url.pathname);
         if (!from || url.origin !== window.location.origin || path === from.path) return false;
         if (direction === "pop" && from.previous?.path === path && normalize(window.location.pathname) === from.path) {
-            this.cancel();
-            this.props.back();
+            this.backToPrevious();
             return true;
         }
         const opensProfile = from.kind === "detail" && getProfileUsername(path.slice(1)) !== null;
@@ -222,7 +259,9 @@ export default class RoomNavigation extends Component<Props> {
             center: Boolean(key),
         };
         try {
-            this.props.push(target, { scroll: false });
+            const push = () => this.props.push(target, { scroll: false });
+            if (this.isSlide(this.request)) this.startSlide(path, this.request.direction, push);
+            else push();
         } catch (error) {
             this.cancel();
             throw error;
@@ -238,10 +277,10 @@ export default class RoomNavigation extends Component<Props> {
             const path = from.editedRoom.path;
             this.cancel();
             this.request = { path, from, direction: "pop" };
-            this.props.replace(path, { scroll: false });
+            this.startSlide(path, "pop", () => this.props.replace(path, { scroll: false }));
             return;
         }
-        this.props.back();
+        this.backToPrevious();
     };
 
     getSnapshotBeforeUpdate(previous: Props): Commit | null {
@@ -257,9 +296,9 @@ export default class RoomNavigation extends Component<Props> {
     private capture(request: Request): Visual | undefined {
         const viewport = this.contentViewport();
         if (!viewport || request.path !== this.path()) return;
-        // Slides need no outgoing DOM: animate the committed content column.
-        // Only a shared-element morph needs to capture the old layout.
-        if (request.slide || request.from.kind === "editor" || isEditor(request.path)) {
+        // The shared slide engine already captured the old page before
+        // navigation. Only morphs need their own pre-commit DOM snapshot.
+        if (this.isSlide(request)) {
             return { kind: "slide" };
         }
         if (prefersReducedMotion() || !viewport.hasAttribute("data-room-browse")) return;
@@ -283,6 +322,10 @@ export default class RoomNavigation extends Component<Props> {
         if (commit?.request.from.editedRoom && this.current?.kind === "list") {
             this.props.refresh();
         }
+        if (!matches) {
+            this.slide?.transition.cancel();
+            this.slide = undefined;
+        }
         if (!commit) return;
 
         if (matches && this.current?.kind === "list" && request?.selection) {
@@ -304,7 +347,6 @@ export default class RoomNavigation extends Component<Props> {
         // load. Resolve the scroll once, even if the viewer is slow.
         const timeout = window.setTimeout(() => {
             if (!this.waiting) return;
-            this.waiting.visual = undefined;
             this.listReady();
         }, 1500);
         this.disposeAnimation = () => window.clearTimeout(timeout);
@@ -326,11 +368,14 @@ export default class RoomNavigation extends Component<Props> {
     private play({ request, visual }: Commit) {
         this.clearVisual();
         const viewport = this.contentViewport();
-        if (!viewport || !visual || prefersReducedMotion()) return;
+        if (!visual) return;
         if (visual.kind === "slide") {
-            this.playSlide(viewport, request.direction);
+            if (this.slide?.path === request.path) {
+                this.slide.transition.commit(viewport);
+            }
             return;
         }
+        if (!viewport || prefersReducedMotion()) return;
         const { animation } = visual;
         const finish = () => {
             if (this.disposeAnimation === animation.dispose) this.clearVisual();
@@ -339,36 +384,6 @@ export default class RoomNavigation extends Component<Props> {
         const target = morphTarget(viewport, animation.key);
         if (target) animation.play(viewport, target, finish);
         else finish();
-    }
-
-    private playSlide(viewport: HTMLElement, direction: NavigationDirection) {
-        // The Navigation viewport is the CSS clipping boundary. Its child
-        // contains only route content, never the persistent header/sidebar.
-        const content = viewport.firstElementChild;
-        const width = navigationWidth(viewport);
-        if (!(content instanceof HTMLElement) || !width || typeof content.animate !== "function") return;
-        const { timing, offset } = getSlideMotion();
-        const animation = animateSlideEntrance(
-            content,
-            slideFrames(direction === "push" ? "push-in" : "under-in", width, offset),
-            timing,
-        );
-        content.dataset.roomSlideActive = "";
-        const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-        const finish = () => {
-            if (this.disposeAnimation === dispose) this.clearVisual();
-        };
-        const onMotion = () => {
-            if (motion.matches) finish();
-        };
-        const dispose = () => {
-            motion.removeEventListener("change", onMotion);
-            delete content.dataset.roomSlideActive;
-            animation.cancel();
-        };
-        this.disposeAnimation = dispose;
-        motion.addEventListener("change", onMotion);
-        void animation.finished.then(finish, finish);
     }
 
     render() {

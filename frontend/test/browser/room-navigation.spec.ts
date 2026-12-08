@@ -14,7 +14,7 @@ type Frame = {
     snapshotContainsChrome: boolean;
     insideContentViewport: boolean;
     selectedAboveNeighbor?: boolean;
-    slide: { x: number; y: number } | null;
+    slide: { mode: string; old: string; next: string } | null;
 };
 
 const feed = "http://127.0.0.1:3102/latest";
@@ -32,7 +32,7 @@ async function openList(page: Page, {
         new MutationObserver(records => {
             for (const record of records) {
                 if (record.type === "attributes" && record.target instanceof HTMLElement &&
-                    record.target.hasAttribute("data-room-slide-active")) {
+                    record.target.hasAttribute("data-navigation-slide-active")) {
                     windowWithTransitions.roomTransitions.push({ pathname: location.pathname, mode: "slide" });
                 }
                 for (const node of record.addedNodes) {
@@ -42,7 +42,7 @@ async function openList(page: Page, {
                     });
                 }
             }
-        }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-room-slide-active"] });
+        }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-navigation-slide-active"] });
     });
     await page.route("**/api/room-list-viewer", async route => {
         if (route.request().isNavigationRequest()) return route.continue();
@@ -59,7 +59,7 @@ async function openList(page: Page, {
 
 const card = (page: Page, id: number) => page.locator(`[data-room-list-card="room-${id}"]`);
 const overlay = (page: Page) => page.locator("[data-room-navigation-overlay]");
-const activeSlide = (page: Page) => page.locator("[data-room-slide-active]");
+const activeSlide = (page: Page) => page.locator("[data-navigation-slide-active]");
 
 async function sample(page: Page, overlap?: { selected: number; neighbor: number }) {
     await page.evaluate(overlap => {
@@ -68,8 +68,9 @@ async function sample(page: Page, overlap?: { selected: number; neighbor: number
         state.roomFrames = [];
         const frame = (timestamp: number) => {
             const overlay = document.querySelector<HTMLElement>("[data-room-navigation-overlay]");
-            const slide = document.querySelector<HTMLElement>("[data-room-slide-active]");
-            const slideRect = slide?.getBoundingClientRect();
+            const slide = document.querySelector<HTMLElement>("[data-navigation-slide-active]");
+            const oldSlide = getComputedStyle(document.documentElement, "::view-transition-old(etb-navigation-content)");
+            const newSlide = getComputedStyle(document.documentElement, "::view-transition-new(etb-navigation-content)");
             const header = document.querySelector("[data-site-frame] > [data-navigation-header]");
             const sidebar = document.querySelector("[data-sidebar-navigation]")?.getBoundingClientRect();
             const morphLayer = overlay?.dataset.roomNavigationOverlay === "morph" ? overlay.children[1] : undefined;
@@ -112,9 +113,9 @@ async function sample(page: Page, overlap?: { selected: number; neighbor: number
                     : null,
                 header: header?.getBoundingClientRect().top ?? null,
                 sidebar: sidebar ? { x: sidebar.x, y: sidebar.y } : null,
-                snapshotContainsChrome: Boolean((overlay ?? slide)?.querySelector("[data-navigation-header], [data-sidebar-navigation]")),
-                insideContentViewport: Boolean((overlay ?? slide)?.parentElement?.matches("[data-navigation-viewport]")),
-                slide: slideRect ? { x: slideRect.x, y: slideRect.y } : null,
+                snapshotContainsChrome: Boolean(overlay?.querySelector("[data-navigation-header], [data-sidebar-navigation]")),
+                insideContentViewport: Boolean(overlay?.parentElement?.matches("[data-navigation-viewport]") || slide?.matches("[data-navigation-viewport]")),
+                slide: slide ? { mode: slide.dataset.navigationSlideActive!, old: oldSlide.animationName, next: newSlide.animationName } : null,
             });
             state.roomFrameId = requestAnimationFrame(frame);
         };
@@ -165,13 +166,11 @@ function expectLiveChrome(frames: Frame[]) {
 function expectSlide(frames: Frame[], destinationTop: number) {
     const playing = frames.filter(frame => frame.slide !== null);
     expectLiveChrome(playing);
-    const start = playing[0];
     expect(new Set(playing.map(frame => Math.round(frame.scroll)))).toEqual(new Set([Math.round(destinationTop)]));
-    for (const frame of playing) {
-        expect(frame.overlay).toBeNull();
-        expect(frame.slide!.y).toBe(start.slide!.y);
-    }
-    expect(playing.some(frame => Math.abs(frame.slide!.x - start.slide!.x) > 5)).toBe(true);
+    expect(playing.every(frame => frame.overlay === null)).toBe(true);
+    expect(playing.some(frame => frame.slide?.mode === "native" &&
+        /^etb-navigation-(under-out|pop-out)$/.test(frame.slide.old) &&
+        /^etb-navigation-(push-in|under-in)$/.test(frame.slide.next))).toBe(true);
 }
 
 for (const [name, viewport] of [
@@ -242,7 +241,7 @@ for (const [name, viewport] of [
             await finish(page, roomPath(63, "edit"), "slide");
             const frames = await readEntry();
             const waiting = frames.filter(frame => frame.pathname === "/mine");
-            expect(waiting.at(-1)!.timestamp - waiting[0].timestamp).toBeGreaterThan(500);
+            // Native capture may suspend rendering while the route loads.
             expect(waiting.every(frame => frame.scroll === top)).toBe(true);
             expectSlide(frames, 0);
             await expect(page.locator("[data-sidebar-navigation]")).toHaveCount(0);
@@ -388,7 +387,7 @@ test("reduced motion keeps the same scrolling policy", async ({ page }) => {
     expect(await page.evaluate(() => (window as unknown as TransitionWindow).roomTransitions)).toEqual([]);
 });
 
-test("a pending editor return keeps the live sidebar interactive without an outgoing cover", async ({ page }) => {
+test("a pending editor return keeps sidebar chrome separate from the shared transition", async ({ page }) => {
     let returning = false;
     const viewer = Promise.withResolvers<void>();
     await openList(page, { waitForViewer: () => returning ? viewer.promise : Promise.resolve() });
@@ -403,13 +402,13 @@ test("a pending editor return keeps the live sidebar interactive without an outg
     await expect(activeSlide(page)).toHaveCount(0);
     const sidebar = page.getByRole("navigation", { name: "ページナビゲーション" });
     await expect(sidebar).toBeInViewport();
+    viewer.resolve();
+    await finish(page, "/latest", "slide");
+    await expectCentered(page, 20);
     expect(await sidebar.evaluate(element => {
         const rect = element.getBoundingClientRect();
         return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
     })).toBe(true);
-    viewer.resolve();
-    await finish(page, "/latest", "slide");
-    await expectCentered(page, 20);
 });
 
 

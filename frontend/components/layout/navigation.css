@@ -25,6 +25,24 @@ html[data-etb-navigation]::view-transition-old(etb-navigation-cursor) {
     display: none;
 }
 
+/* The sidebar is independent chrome even when a route enters/leaves a
+ * layout with a sidebar. Exclude it from the moving content snapshot and
+ * keep only the destination chrome, with no position interpolation. */
+html[data-etb-navigation] [data-sidebar-navigation] {
+    view-transition-name: etb-navigation-sidebar;
+}
+html[data-etb-navigation]::view-transition-group(etb-navigation-sidebar) {
+    animation: none;
+    z-index: 10;
+}
+html[data-etb-navigation]::view-transition-new(etb-navigation-sidebar) {
+    animation: none;
+    mix-blend-mode: normal;
+}
+html[data-etb-navigation]::view-transition-old(etb-navigation-sidebar) {
+    display: none;
+}
+
 /* Only explicitly marked hierarchical navigation uses these snapshots. */
 html[data-etb-navigation]::view-transition-group(root),
 html[data-etb-navigation]::view-transition-new(root) {
@@ -133,8 +151,8 @@ html[data-etb-navigation="pop"]::view-transition-new(etb-navigation-content) {
     }
 }
 
-/* Shared-element morphs alone need a fixed snapshot layer. Slides animate
- * live route content inside the existing overflow-x-clip viewport. */
+/* Shared-element morphs alone need an application-managed snapshot layer.
+ * Slides use the browser's named view-transition content snapshot. */
 [data-navigation-viewport]:has(> [data-room-navigation-overlay]) {
     isolation: isolate;
 }

@@ -473,9 +473,9 @@ function slideFixture({ native = true } = {}) {
 
         querySelector() { return null; }
 
-        animate(frames) {
+        animate(frames, timing) {
             const finished = Promise.withResolvers();
-            animations.push({ ...finished, frames });
+            animations.push({ ...finished, frames, timing });
             return { finished: finished.promise, cancel: () => {} };
         }
     }
@@ -552,7 +552,9 @@ test("old native transition callbacks leave the new slide in control of the docu
 });
 
 test("a cancelled fallback animation cannot clear a newer fallback on the same viewport", async t => {
-    const { startNavigationSlide, viewport, animations, cursor } = slideFixture({ native: false });
+    const { startNavigationSlide, root, viewport, animations, cursor } = slideFixture({ native: false });
+    root.style.setProperty("--etb-slide-duration", "0.25s");
+    root.style.setProperty("--etb-slide-offset", "0.25");
     viewport.querySelector = () => ({ offsetWidth: 400 });
     const first = startNavigationSlide(viewport, "push", () => {});
     first.commit(viewport);
@@ -561,7 +563,8 @@ test("a cancelled fallback animation cannot clear a newer fallback on the same v
     second.commit(viewport);
 
     assert.equal(animations[0].frames[0].transform, "translateX(400px)");
-    assert.equal(animations[1].frames[0].transform, "translateX(-200px)");
+    assert.equal(animations[1].frames[0].transform, "translateX(-100px)");
+    assert.equal(animations[1].timing.duration, 250);
     animations[0].reject(new Error("Cancelled"));
     await assert.rejects(animations[0].promise, /Cancelled/);
     assert.equal(viewport.dataset.navigationSlideActive, "fallback");

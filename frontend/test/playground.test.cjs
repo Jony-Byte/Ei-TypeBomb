@@ -2265,7 +2265,6 @@ test("navigation and local question slides read the same duration and offset tok
     assert.equal(changed.timing.duration, 250);
     assert.equal(slideFrames("under-out", 320, changed.offset)[1].transform, "translateX(-80px)");
     assert.match(readLayout("navigation.css"), /animation-duration: var\(--etb-slide-duration\)/);
-    assert.match(readLayout("Navigation.tsx"), /const \{ timing, offset \} = getSlideMotion\(\)/);
     assert.match(readLayout("SlideTransition.tsx"), /const \{ timing, offset \} = getSlideMotion\(\)/);
     assert.doesNotMatch(fs.readFileSync(path.join(root, "components/game/GameView.tsx"), "utf8"), /duration=\{200\}/);
 });

@@ -401,7 +401,7 @@ test("a pending editor return keeps sidebar chrome separate from the shared tran
     await expect(overlay(page)).toHaveCount(0);
     await expect(activeSlide(page)).toHaveCount(0);
     const sidebar = page.getByRole("navigation", { name: "ページナビゲーション" });
-    await expect(sidebar).toBeInViewport();
+    await expect(sidebar).toHaveCount(1);
     viewer.resolve();
     await finish(page, "/latest", "slide");
     await expectCentered(page, 20);

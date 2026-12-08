@@ -56,9 +56,12 @@ export function startNavigationSlide(
         clearTimeout(timer);
         resolveCommit?.();
         releaseNative();
-        delete target.dataset.navigationSlideActive;
         motion.removeEventListener("change", onMotion);
-        if (active === session) active = undefined;
+        // A stale finished promise must never clear a newer slide's marker.
+        if (active === session) {
+            delete target.dataset.navigationSlideActive;
+            active = undefined;
+        }
     }
 
     function cancel() {
@@ -79,7 +82,7 @@ export function startNavigationSlide(
     }
 
     function commit(destination: HTMLElement | null) {
-        if (cancelled || committed) return;
+        if (cancelled || committed || active !== session) return;
         committed = true;
         clearTimeout(timer);
         if (!destination || prefersReducedMotion() || active !== session) {

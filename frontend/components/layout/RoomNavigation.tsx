@@ -183,7 +183,9 @@ export default class RoomNavigation extends Component<Props> {
         this.cancel();
         if (from && previous && (from.kind === "editor" || previous.kind === "editor" ||
             getProfileUsername(from.path.slice(1)) !== null)) {
-            const path = from.editedRoom?.path ?? previous.path;
+            const path = previous.kind === "detail" && from.editedRoom?.id === previous.roomKey
+                ? from.editedRoom?.path ?? previous.path
+                : previous.path;
             this.startSlide(path, "pop", this.props.back);
         } else this.props.back();
     }
@@ -204,11 +206,18 @@ export default class RoomNavigation extends Component<Props> {
         const from = this.current;
         const path = normalize(window.location.pathname);
         const history = this.entries.get(event.state?.[historyKey]);
-        const renamedPath = from?.kind === "editor" ? from.editedRoom?.path : undefined;
+        const renamedPath = from?.kind === "editor" && history?.kind === "detail" &&
+            from.editedRoom?.id === history.roomKey ? from.editedRoom?.path : undefined;
         this.cancel(Boolean(this.slide && (this.slide.path === path || this.slide.path === renamedPath)));
-        if (!from || history === from) return;
+        if (!from || history === from) {
+            this.cancel();
+            return;
+        }
         from.top = window.scrollY;
-        if (!history?.kind || history.path !== path) return;
+        if (!history?.kind || history.path !== path) {
+            this.cancel();
+            return;
+        }
         // Browser and in-app back both traverse the previous entry. If it
         // represents the renamed room, replace that entry with its saved link.
         const edited = from.kind === "editor" ? from.editedRoom : undefined;

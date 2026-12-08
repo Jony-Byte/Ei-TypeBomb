@@ -87,7 +87,7 @@ export function inertCopy(element: HTMLElement) {
     };
 }
 
-export function createPageOverlay(kind: "slide" | "morph") {
+export function createPageOverlay(kind: "morph") {
     const overlay = document.createElement("div");
     overlay.inert = true;
     overlay.setAttribute("aria-hidden", "true");

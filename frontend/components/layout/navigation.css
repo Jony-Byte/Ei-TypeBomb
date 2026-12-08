@@ -133,8 +133,8 @@ html[data-etb-navigation="pop"]::view-transition-new(etb-navigation-content) {
     }
 }
 
-/* Room transitions paint fixed, viewport-sized layers instead of animating
- * a document-height view-transition group between two scroll offsets. */
+/* Shared-element morphs alone need a fixed snapshot layer. Slides animate
+ * live route content inside the existing overflow-x-clip viewport. */
 [data-navigation-viewport]:has(> [data-room-navigation-overlay]) {
     isolation: isolate;
 }
@@ -149,19 +149,11 @@ html[data-etb-navigation="pop"]::view-transition-new(etb-navigation-content) {
     z-index: 1;
 }
 
-[data-room-navigation-overlay="slide"] {
-    background: var(--color-background);
-}
-
 .room-navigation-morph-backdrop {
     position: absolute;
     inset: 0;
     isolation: isolate;
     background: var(--color-background);
-}
-
-.room-navigation-slide-layer {
-    overflow: clip;
 }
 
 html:has([data-room-list], [data-room-detail], [data-room-editor]) {

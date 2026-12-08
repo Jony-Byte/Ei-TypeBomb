@@ -14,7 +14,7 @@ type Frame = {
     snapshotContainsChrome: boolean;
     insideContentViewport: boolean;
     selectedAboveNeighbor?: boolean;
-    layers: { x: number; y: number; contentY: number; height: number }[];
+    slide: { x: number; y: number } | null;
 };
 
 const feed = "http://127.0.0.1:3102/latest";
@@ -31,6 +31,10 @@ async function openList(page: Page, {
         windowWithTransitions.roomTransitions = [];
         new MutationObserver(records => {
             for (const record of records) {
+                if (record.type === "attributes" && record.target instanceof HTMLElement &&
+                    record.target.hasAttribute("data-room-slide-active")) {
+                    windowWithTransitions.roomTransitions.push({ pathname: location.pathname, mode: "slide" });
+                }
                 for (const node of record.addedNodes) {
                     if (!(node instanceof HTMLElement) || !node.dataset.roomNavigationOverlay) continue;
                     windowWithTransitions.roomTransitions.push({
@@ -38,7 +42,7 @@ async function openList(page: Page, {
                     });
                 }
             }
-        }).observe(document, { childList: true, subtree: true });
+        }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-room-slide-active"] });
     });
     await page.route("**/api/room-list-viewer", async route => {
         if (route.request().isNavigationRequest()) return route.continue();
@@ -55,6 +59,7 @@ async function openList(page: Page, {
 
 const card = (page: Page, id: number) => page.locator(`[data-room-list-card="room-${id}"]`);
 const overlay = (page: Page) => page.locator("[data-room-navigation-overlay]");
+const activeSlide = (page: Page) => page.locator("[data-room-slide-active]");
 
 async function sample(page: Page, overlap?: { selected: number; neighbor: number }) {
     await page.evaluate(overlap => {
@@ -63,6 +68,8 @@ async function sample(page: Page, overlap?: { selected: number; neighbor: number
         state.roomFrames = [];
         const frame = (timestamp: number) => {
             const overlay = document.querySelector<HTMLElement>("[data-room-navigation-overlay]");
+            const slide = document.querySelector<HTMLElement>("[data-room-slide-active]");
+            const slideRect = slide?.getBoundingClientRect();
             const header = document.querySelector("[data-site-frame] > [data-navigation-header]");
             const sidebar = document.querySelector("[data-sidebar-navigation]")?.getBoundingClientRect();
             const morphLayer = overlay?.dataset.roomNavigationOverlay === "morph" ? overlay.children[1] : undefined;
@@ -105,15 +112,9 @@ async function sample(page: Page, overlap?: { selected: number; neighbor: number
                     : null,
                 header: header?.getBoundingClientRect().top ?? null,
                 sidebar: sidebar ? { x: sidebar.x, y: sidebar.y } : null,
-                snapshotContainsChrome: Boolean(overlay?.querySelector("[data-navigation-header], [data-sidebar-navigation]")),
-                insideContentViewport: Boolean(overlay?.parentElement?.matches("[data-navigation-viewport]")),
-                layers: Array.from(overlay?.querySelectorAll(".room-navigation-slide-layer") ?? []).map(layer => {
-                    const rect = layer.getBoundingClientRect();
-                    return {
-                        x: rect.x, y: rect.y, contentY: layer.firstElementChild!.getBoundingClientRect().y,
-                        height: rect.height,
-                    };
-                }),
+                snapshotContainsChrome: Boolean((overlay ?? slide)?.querySelector("[data-navigation-header], [data-sidebar-navigation]")),
+                insideContentViewport: Boolean((overlay ?? slide)?.parentElement?.matches("[data-navigation-viewport]")),
+                slide: slideRect ? { x: slideRect.x, y: slideRect.y } : null,
             });
             state.roomFrameId = requestAnimationFrame(frame);
         };
@@ -132,13 +133,14 @@ async function finish(page: Page, path: string, mode: "slide" | "morph") {
         (window as unknown as TransitionWindow).roomTransitions.some(entry => entry.pathname === path && entry.mode === mode),
     { path, mode });
     await expect(overlay(page)).toHaveCount(0);
+    await expect(activeSlide(page)).toHaveCount(0);
     await page.evaluate(() => {
         (window as unknown as TransitionWindow).roomTransitions.length = 0;
     });
 }
 
 async function expectCentered(page: Page, id: number) {
-    const delta = await card(page, id).evaluate(element => {
+    await expect.poll(() => card(page, id).evaluate(element => {
         const r = element.getBoundingClientRect();
         const screen = window.visualViewport!;
         const expected = Math.max(0, Math.min(
@@ -146,8 +148,7 @@ async function expectCentered(page: Page, id: number) {
             document.documentElement.scrollHeight - window.innerHeight,
         ));
         return Math.abs(expected - window.scrollY);
-    });
-    expect(delta).toBeLessThanOrEqual(1);
+    })).toBeLessThanOrEqual(1);
 }
 
 function expectLiveChrome(frames: Frame[]) {
@@ -162,18 +163,15 @@ function expectLiveChrome(frames: Frame[]) {
 }
 
 function expectSlide(frames: Frame[], destinationTop: number) {
-    const playing = frames.filter(frame => frame.layers.length === 2);
+    const playing = frames.filter(frame => frame.slide !== null);
     expectLiveChrome(playing);
     const start = playing[0];
     expect(new Set(playing.map(frame => Math.round(frame.scroll)))).toEqual(new Set([Math.round(destinationTop)]));
     for (const frame of playing) {
-        frame.layers.forEach((layer, index) => {
-            expect(layer.y).toBe(start.layers[index].y);
-            expect(layer.contentY).toBe(start.layers[index].contentY);
-            expect(layer.height).toBeLessThanOrEqual(900);
-        });
+        expect(frame.overlay).toBeNull();
+        expect(frame.slide!.y).toBe(start.slide!.y);
     }
-    expect(playing.some(frame => Math.abs(frame.layers[0].x - start.layers[0].x) > 5)).toBe(true);
+    expect(playing.some(frame => Math.abs(frame.slide!.x - start.slide!.x) > 5)).toBe(true);
 }
 
 for (const [name, viewport] of [
@@ -317,13 +315,13 @@ test("supersedes a slow editor navigation and accepts a back action during a sli
     await card(page, 1).locator(".room-card-link").click();
     await finish(page, roomPath(1), "morph");
     await page.getByRole("link", { name: "Edit detail" }).click();
-    await expect(overlay(page)).toHaveAttribute("data-room-navigation-overlay", "slide");
+    await expect(activeSlide(page)).toHaveCount(1);
     await page.getByRole("button", { name: "Return from editor" }).evaluate((button: HTMLButtonElement) => button.click());
     await finish(page, roomPath(1), "slide");
     await expect(overlay(page)).toHaveCount(0);
 });
 
-test("a slow viewer response cannot move the list after the outgoing cover times out", async ({ page }) => {
+test("a slow viewer response cannot move the list after scroll restoration times out", async ({ page }) => {
     let returning = false;
     const viewer = Promise.withResolvers<void>();
     await openList(page, { waitForViewer: () => returning ? viewer.promise : Promise.resolve() });
@@ -390,7 +388,7 @@ test("reduced motion keeps the same scrolling policy", async ({ page }) => {
     expect(await page.evaluate(() => (window as unknown as TransitionWindow).roomTransitions)).toEqual([]);
 });
 
-test("a pending editor return keeps the live sidebar outside the outgoing cover", async ({ page }) => {
+test("a pending editor return keeps the live sidebar interactive without an outgoing cover", async ({ page }) => {
     let returning = false;
     const viewer = Promise.withResolvers<void>();
     await openList(page, { waitForViewer: () => returning ? viewer.promise : Promise.resolve() });
@@ -399,10 +397,10 @@ test("a pending editor return keeps the live sidebar outside the outgoing cover"
 
     returning = true;
     await page.getByRole("button", { name: "Return from editor" }).click();
-    const cover = overlay(page);
-    await expect(cover).toHaveAttribute("data-room-navigation-overlay", "slide");
-    await expect(cover.locator(".room-navigation-slide-layer")).toHaveCount(1);
-    await expect(cover.locator("[data-navigation-header], [data-sidebar-navigation]")).toHaveCount(0);
+    await expect(page).toHaveURL(/\/latest$/);
+    await expect(page.locator("[data-room-list]")).toHaveAttribute("data-room-list", "pending");
+    await expect(overlay(page)).toHaveCount(0);
+    await expect(activeSlide(page)).toHaveCount(0);
     const sidebar = page.getByRole("navigation", { name: "ページナビゲーション" });
     await expect(sidebar).toBeInViewport();
     expect(await sidebar.evaluate(element => {

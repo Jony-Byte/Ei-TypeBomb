@@ -5,9 +5,9 @@ import { getRoomListNavigationItems } from "@/lib/room/list-navigation";
 
 import { Component, createContext, useContext, type ReactNode, type RefObject } from "react";
 import { capturePageMorph, type PageMorph } from "./page-morph";
-import { capturePageSlide } from "./page-slide";
-import { getNavigationViewport } from "./page-snapshot";
-import { prefersReducedMotion } from "./slide-motion";
+import { animateSlideEntrance } from "./slide-cursor";
+import { getNavigationViewport, navigationWidth } from "./page-snapshot";
+import { getSlideMotion, prefersReducedMotion, slideFrames } from "./slide-motion";
 import { centerRoomListCard, type RoomListSelection } from "@/lib/room/list-return";
 import type { NavigationDirection } from "./Navigation";
 
@@ -37,7 +37,7 @@ type Request = {
 };
 
 type Visual =
-    | { kind: "slide"; animation: ReturnType<typeof capturePageSlide> }
+    | { kind: "slide" }
     | { kind: "morph"; animation: PageMorph };
 
 type Commit = { request: Request; visual?: Visual };
@@ -256,13 +256,13 @@ export default class RoomNavigation extends Component<Props> {
 
     private capture(request: Request): Visual | undefined {
         const viewport = this.contentViewport();
-        if (!viewport || request.path !== this.path() || prefersReducedMotion()) return;
-        // Before DOM mutation both the current layout and scroll offset are
-        // still available, independent of how long the route took to load.
+        if (!viewport || request.path !== this.path()) return;
+        // Slides need no outgoing DOM: animate the committed content column.
+        // Only a shared-element morph needs to capture the old layout.
         if (request.slide || request.from.kind === "editor" || isEditor(request.path)) {
-            return { kind: "slide", animation: capturePageSlide(viewport) };
+            return { kind: "slide" };
         }
-        if (!viewport.hasAttribute("data-room-browse")) return;
+        if (prefersReducedMotion() || !viewport.hasAttribute("data-room-browse")) return;
         const key = request.from.kind === "list"
             ? request.history?.selectedRoom?.roomId
             : request.center ? request.from.roomKey : undefined;
@@ -290,7 +290,7 @@ export default class RoomNavigation extends Component<Props> {
             const viewport = this.contentViewport();
             const list = viewport?.querySelector<HTMLElement>("[data-room-list]");
             if (list?.dataset.roomList === "ready") this.listReady();
-            else if (viewport && commit.visual?.kind === "slide") this.holdSlide(viewport, commit.visual.animation);
+            else if (commit.visual?.kind === "slide") this.waitForSlideList();
             return;
         }
 
@@ -299,19 +299,15 @@ export default class RoomNavigation extends Component<Props> {
         if (matches) this.play(commit);
     }
 
-    private holdSlide(viewport: HTMLElement, animation: ReturnType<typeof capturePageSlide>) {
-        animation.hold(viewport);
-        // Public cards are already rendered if viewer controls are slow.
-        // On timeout reveal that layout at its final scroll offset in one commit.
+    private waitForSlideList() {
+        // Do not cover the new page with a DOM snapshot while viewer controls
+        // load. Resolve the scroll once, even if the viewer is slow.
         const timeout = window.setTimeout(() => {
             if (!this.waiting) return;
             this.waiting.visual = undefined;
             this.listReady();
         }, 1500);
-        this.disposeAnimation = () => {
-            window.clearTimeout(timeout);
-            animation.dispose();
-        };
+        this.disposeAnimation = () => window.clearTimeout(timeout);
     }
 
     listReady = () => {
@@ -331,18 +327,48 @@ export default class RoomNavigation extends Component<Props> {
         this.clearVisual();
         const viewport = this.contentViewport();
         if (!viewport || !visual || prefersReducedMotion()) return;
+        if (visual.kind === "slide") {
+            this.playSlide(viewport, request.direction);
+            return;
+        }
         const { animation } = visual;
         const finish = () => {
             if (this.disposeAnimation === animation.dispose) this.clearVisual();
         };
         this.disposeAnimation = animation.dispose;
-        if (visual.kind === "slide") {
-            visual.animation.play(viewport, request.direction, finish);
-        } else {
-            const target = morphTarget(viewport, visual.animation.key);
-            if (target) visual.animation.play(viewport, target, finish);
-            else finish();
-        }
+        const target = morphTarget(viewport, animation.key);
+        if (target) animation.play(viewport, target, finish);
+        else finish();
+    }
+
+    private playSlide(viewport: HTMLElement, direction: NavigationDirection) {
+        // The Navigation viewport is the CSS clipping boundary. Its child
+        // contains only route content, never the persistent header/sidebar.
+        const content = viewport.firstElementChild;
+        const width = navigationWidth(viewport);
+        if (!(content instanceof HTMLElement) || !width || typeof content.animate !== "function") return;
+        const { timing, offset } = getSlideMotion();
+        const animation = animateSlideEntrance(
+            content,
+            slideFrames(direction === "push" ? "push-in" : "under-in", width, offset),
+            timing,
+        );
+        content.dataset.roomSlideActive = "";
+        const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+        const finish = () => {
+            if (this.disposeAnimation === dispose) this.clearVisual();
+        };
+        const onMotion = () => {
+            if (motion.matches) finish();
+        };
+        const dispose = () => {
+            motion.removeEventListener("change", onMotion);
+            delete content.dataset.roomSlideActive;
+            animation.cancel();
+        };
+        this.disposeAnimation = dispose;
+        motion.addEventListener("change", onMotion);
+        void animation.finished.then(finish, finish);
     }
 
     render() {

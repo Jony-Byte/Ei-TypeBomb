@@ -229,6 +229,8 @@ for (const [name, viewport] of [
         });
 
         test("slides from the searched list into a slow editor and returns without vertical motion", async ({ page }) => {
+            // Warm the dev-server route so compilation does not consume the capture timeout.
+            expect((await page.request.get(roomUrl(63, "edit"))).ok()).toBe(true);
             await openList(page, { path: "/mine" });
             const search = page.getByRole("textbox", { name: "ルームを検索" });
             await search.fill("Match");
@@ -310,9 +312,22 @@ for (const [name, viewport] of [
 
 test("supersedes a slow editor navigation and accepts a back action during a slide", async ({ page }) => {
     await openList(page);
-    await card(page, 0).getByRole("link", { name: "ルームを編集" }).click();
-    await card(page, 1).locator(".room-card-link").click();
-    await finish(page, roomPath(1), "morph");
+    const editorRequested = Promise.withResolvers<void>();
+    const releaseEditor = Promise.withResolvers<void>();
+    await page.route(url => url.pathname === roomPath(0, "edit"), async route => {
+        editorRequested.resolve();
+        await releaseEditor.promise;
+        await route.continue();
+    });
+    try {
+        await card(page, 0).getByRole("link", { name: "ルームを編集" }).click();
+        await editorRequested.promise;
+        // Dispatch during capture, when the browser can suppress pointer hit testing.
+        await card(page, 1).locator(".room-card-link").evaluate((link: HTMLAnchorElement) => link.click());
+        await finish(page, roomPath(1), "morph");
+    } finally {
+        releaseEditor.resolve();
+    }
     await page.getByRole("link", { name: "Edit detail" }).click();
     await expect(activeSlide(page)).toHaveCount(1);
     await page.getByRole("button", { name: "Return from editor" }).evaluate((button: HTMLButtonElement) => button.click());

@@ -357,19 +357,16 @@ test("navigation distance follows responsive Shell width without narrowing its v
     assert.match(shell, /data-navigation-shell-width\s+className=/);
     assert.match(readLayout("page-snapshot.ts"), /shell\?\.offsetWidth \|\| viewport\.clientWidth/);
     assert.match(navigation, /min-w-0 w-full overflow-x-clip/);
-    assert.match(navigation, /slideFrames\(\s*request\.direction === "push" \? "push-in" : "under-in",\s*width,\s*offset,\s*\)/);
     assert.match(css, /translateX\(var\(--etb-navigation-new-width, 100%\)\)/);
     assert.match(css, /translateX\(var\(--etb-navigation-old-width, 100%\)\)/);
     assert.match(css, /calc\(\s*var\(--etb-navigation-old-width, 100%\)\s*\*\s*var\(--etb-slide-offset\)\s*\*\s*-1\s*\)/);
     assert.match(css, /calc\(\s*var\(--etb-navigation-new-width, 100%\)\s*\*\s*var\(--etb-slide-offset\)\s*\*\s*-1\s*\)/);
 });
 
-test("native navigation keeps the cursor separate and refreshes on destination commit", () => {
-    const readLayout = file => readFileSync(new URL("../components/layout/" + file, `file://${__filename}`), "utf8");
-    const navigation = readLayout("Navigation.tsx");
-    const css = readLayout("navigation.css");
-    assert.match(navigation, /if \(matches && request\.transition\) beginNativeSlideCursor\(\);\s*stop\(request, !matches\)/);
-    assert.match(navigation, /endNativeSlideCursor\(\)/);
+test("native navigation gives the live cursor a separate view transition layer", () => {
+    const css = readFileSync(
+        new URL("../components/layout/navigation.css", `file://${__filename}`), "utf8",
+    );
     assert.match(css, /view-transition-name: etb-navigation-cursor/);
     assert.match(css, /::view-transition-old\(etb-navigation-cursor\) \{\s*display: none/);
 });

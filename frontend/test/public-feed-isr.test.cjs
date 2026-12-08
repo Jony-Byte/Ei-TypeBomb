@@ -454,11 +454,149 @@ test("page morph uses slide timing and retargets the live destination", () => {
     assert.match(read("components/ui/Morph.tsx"), /createMorphClock\(root,/);
 });
 
-test("nested navigation releases document state only for the current transition owner", () => {
-    const nav = readFileSync(path.join(__dirname, "..", "components/layout/Navigation.tsx"), "utf8");
-    assert.match(nav, /function releaseDocumentTransition\(request: Request\) \{\s*if \(documentTransition\?\.request !== request\) return;\s*documentTransition = null;/);
-    assert.match(nav, /documentTransition\?\.cancel\(\);\s*documentTransition = \{ request, cancel \};/);
-    assert.match(nav, /releaseDocumentTransition\(request\);\s*node.style.viewTransitionName = "";/);
+function slideFixture({ native = true } = {}) {
+    function style() {
+        const values = new Map();
+        return {
+            setProperty: (name, value) => values.set(name, value),
+            getPropertyValue: name => values.get(name) ?? "",
+            removeProperty: name => values.delete(name),
+            set viewTransitionName(value) { values.set("view-transition-name", value); },
+        };
+    }
+
+    const animations = [];
+    class HTMLElement {
+        dataset = {};
+        style = style();
+        clientWidth = 600;
+
+        querySelector() { return null; }
+
+        animate(frames) {
+            const finished = Promise.withResolvers();
+            animations.push({ ...finished, frames });
+            return { finished: finished.promise, cancel: () => {} };
+        }
+    }
+
+    const root = new HTMLElement();
+    const viewport = new HTMLElement();
+    viewport.firstElementChild = new HTMLElement();
+    const transitions = [];
+    const document = { documentElement: root };
+    if (native) {
+        document.startViewTransition = update => {
+            const ready = Promise.withResolvers();
+            const finished = Promise.withResolvers();
+            const skip = test.mock.fn();
+            transitions.push({ update, ready, finished, skip });
+            return { ready: ready.promise, finished: finished.promise, skipTransition: skip };
+        };
+    }
+    const media = new EventTarget();
+    media.matches = false;
+    const globals = {
+        document, HTMLElement, Event, setTimeout, clearTimeout,
+        getComputedStyle: node => node.style,
+        window: Object.assign(new EventTarget(), { matchMedia: () => media }),
+    };
+    const cursor = loadModule("components/layout/slide-cursor.ts", {}, globals);
+    const { startNavigationSlide } = loadModule("components/layout/navigation-slide.ts", {
+        "./page-snapshot": loadModule("components/layout/page-snapshot.ts", {}, globals),
+        "./slide-motion": loadModule("components/layout/slide-motion.ts", {}, globals),
+        "./slide-cursor": cursor,
+    }, globals);
+    return { startNavigationSlide, root, viewport, transitions, animations, cursor };
+}
+
+test("old native transition callbacks leave the new slide in control of the document", async t => {
+    const { startNavigationSlide, root, viewport, transitions, cursor } = slideFixture();
+    const navigateFirst = t.mock.fn();
+    const first = startNavigationSlide(viewport, "push", navigateFirst);
+    const second = startNavigationSlide(viewport, "pop", () => {});
+    t.after(() => second.cancel());
+    const [old, current] = transitions;
+    assert.equal(old.skip.mock.callCount(), 1);
+    assert.equal(cursor.isSlideCursorActive(), false);
+
+    const update = current.update();
+    second.commit(viewport);
+    await update;
+    current.ready.resolve();
+
+    // A skipped browser transition can still invoke its update callback, then settle.
+    await old.update();
+    assert.equal(navigateFirst.mock.callCount(), 0);
+    first.commit(viewport);
+    first.cancel();
+    old.ready.reject(new Error("Skipped"));
+    old.finished.resolve();
+    await old.finished.promise;
+
+    assert.equal(viewport.dataset.navigationSlideActive, "native");
+    assert.equal(viewport.style.getPropertyValue("view-transition-name"), "etb-navigation-content");
+    assert.equal(root.dataset.etbNavigation, "pop");
+    assert.equal(root.style.getPropertyValue("--etb-navigation-old-width"), "600px");
+    assert.equal(root.style.getPropertyValue("--etb-navigation-new-width"), "600px");
+    assert.equal(cursor.isSlideCursorActive(), true);
+
+    current.finished.resolve();
+    await current.finished.promise;
+    assert.equal(viewport.dataset.navigationSlideActive, undefined);
+    assert.equal(viewport.style.getPropertyValue("view-transition-name"), "");
+    assert.equal(root.dataset.etbNavigation, undefined);
+    assert.equal(root.style.getPropertyValue("--etb-navigation-old-width"), "");
+    assert.equal(root.style.getPropertyValue("--etb-navigation-new-width"), "");
+    assert.equal(cursor.isSlideCursorActive(), false);
+});
+
+test("a cancelled fallback animation cannot clear a newer fallback on the same viewport", async t => {
+    const { startNavigationSlide, viewport, animations, cursor } = slideFixture({ native: false });
+    viewport.querySelector = () => ({ offsetWidth: 400 });
+    const first = startNavigationSlide(viewport, "push", () => {});
+    first.commit(viewport);
+    const second = startNavigationSlide(viewport, "pop", () => {});
+    t.after(() => second.cancel());
+    second.commit(viewport);
+
+    assert.equal(animations[0].frames[0].transform, "translateX(400px)");
+    assert.equal(animations[1].frames[0].transform, "translateX(-200px)");
+    animations[0].reject(new Error("Cancelled"));
+    await assert.rejects(animations[0].promise, /Cancelled/);
+    assert.equal(viewport.dataset.navigationSlideActive, "fallback");
+    assert.equal(cursor.isSlideCursorActive(), true);
+
+    animations[1].resolve();
+    await animations[1].promise;
+    assert.equal(viewport.dataset.navigationSlideActive, undefined);
+    assert.equal(cursor.isSlideCursorActive(), false);
+});
+
+test("a native capture rejected after route commit plays the fallback entrance", async t => {
+    const { startNavigationSlide, root, viewport, transitions, animations, cursor } = slideFixture();
+    const navigate = t.mock.fn();
+    const slide = startNavigationSlide(viewport, "push", navigate);
+    t.after(() => slide.cancel());
+    const [native] = transitions;
+    const update = native.update();
+    slide.commit(viewport);
+    await update;
+    assert.equal(viewport.dataset.navigationSlideActive, "native");
+
+    native.ready.reject(new Error("Capture failed"));
+    native.finished.resolve();
+    await native.finished.promise;
+    assert.equal(navigate.mock.callCount(), 1);
+    assert.equal(viewport.style.getPropertyValue("view-transition-name"), "");
+    assert.equal(root.dataset.etbNavigation, undefined);
+    assert.equal(viewport.dataset.navigationSlideActive, "fallback");
+    assert.equal(cursor.isSlideCursorActive(), true);
+
+    animations[0].resolve();
+    await animations[0].promise;
+    assert.equal(viewport.dataset.navigationSlideActive, undefined);
+    assert.equal(cursor.isSlideCursorActive(), false);
 });
 
 test("page morph crops both outgoing and incoming layers without changing page layout", () => {
@@ -472,13 +610,13 @@ test("page morph crops both outgoing and incoming layers without changing page l
 });
 
 
-function loadSavedModule(file, dependencies) {
+function loadModule(file, dependencies, globals = {}) {
     const exports = {};
     vm.runInNewContext(ts.transpileModule(
         readFileSync(path.join(__dirname, "..", file), "utf8"),
         { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
     ).outputText, {
-        exports, console,
+        ...globals, exports, console,
         require(id) {
             if (!(id in dependencies)) throw Error("Unexpected dependency: " + id);
             return dependencies[id];
@@ -500,7 +638,7 @@ test("saved-room summary lookup is restricted to saved IDs and current visibilit
         in(column, ids) { calls.push([column, [...ids]]); return query; },
         async or(filter) { calls.push(filter); return { data: rows, error: null }; },
     };
-    const { getSavedRoomsForUser } = loadSavedModule("lib/room/list-queries.ts", {
+    const { getSavedRoomsForUser } = loadModule("lib/room/list-queries.ts", {
         "server-only": {},
         "@/lib/db/server": { createAdminClient: async () => ({ from: () => query }) },
         "@/lib/server-console": { serverError() {}, serverLog() {} },
@@ -531,7 +669,7 @@ test("save action permits unlisted and own private rooms but rejects other priva
             eq(key, value) { assert.equal(key, "id"); assert.equal(value, "room"); return query; },
             async maybeSingle() { return { data: room, error: null }; },
         };
-        const { toggleSavedRoom } = loadSavedModule("lib/room/save.ts", {
+        const { toggleSavedRoom } = loadModule("lib/room/save.ts", {
             "./revalidate": { revalidateRoomLists() { refreshes++; } },
             "@/lib/db/server": { createAdminClient: async () => ({
                 from: () => query,

@@ -45,6 +45,7 @@ export function startNavigationSlide(
     function releaseNative() {
         if (active !== session || !nativeAvailable) return;
         nativeAvailable = false;
+        clearTimeout(timer);
         target.style.removeProperty("view-transition-name");
         delete root.dataset.etbNavigation;
         root.style.removeProperty("--etb-navigation-old-width");
@@ -85,7 +86,7 @@ export function startNavigationSlide(
         if (cancelled || committed || active !== session) return;
         committed = true;
         clearTimeout(timer);
-        if (!destination || prefersReducedMotion() || active !== session) {
+        if (!destination || prefersReducedMotion()) {
             native?.skipTransition();
             cleanup();
             return;
@@ -103,9 +104,13 @@ export function startNavigationSlide(
             return;
         }
 
+        target = destination;
+        playEntrance();
+    }
+
+    function playEntrance() {
         // Browsers without snapshots (or a slow/failed capture) use the same
         // directional entrance; no application DOM is copied.
-        target = destination;
         const content = target.firstElementChild;
         const width = navigationWidth(target);
         if (!(content instanceof HTMLElement) || !width || typeof content.animate !== "function") {
@@ -140,6 +145,10 @@ export function startNavigationSlide(
         try {
             native = document.startViewTransition(async () => {
                 if (cancelled) return;
+                if (committed || !nativeAvailable) {
+                    navigateOnce();
+                    return;
+                }
                 const done = new Promise<void>(resolve => { resolveCommit = resolve; });
                 timer = setTimeout(() => {
                     // Bound the browser's rendering freeze. The route can
@@ -152,8 +161,13 @@ export function startNavigationSlide(
                 if (!committed) await done;
             });
             void native.ready.catch(() => {
+                if (active !== session || !nativeAvailable) return;
                 releaseNative();
                 resolveCommit?.();
+                if (committed) {
+                    if (prefersReducedMotion()) cleanup();
+                    else playEntrance();
+                }
             });
             void native.finished.then(() => {
                 if (committed && !entrance) cleanup();

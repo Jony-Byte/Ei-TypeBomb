@@ -14,7 +14,7 @@ type Frame = {
     snapshotContainsChrome: boolean;
     insideContentViewport: boolean;
     selectedAboveNeighbor?: boolean;
-    slide: { mode: string; old: string; next: string } | null;
+    slide: { mode: string; old: string; next: string; oldBox: string | null; nextBox: string | null } | null;
 };
 
 const feed = "http://127.0.0.1:3102/latest";
@@ -66,11 +66,18 @@ async function sample(page: Page, overlap?: { selected: number; neighbor: number
         const state = window as typeof window & { roomFrames: Frame[]; roomFrameId: number };
         cancelAnimationFrame(state.roomFrameId);
         state.roomFrames = [];
+        const slideBox = (name: string) => {
+            const { width, height, transform } = getComputedStyle(
+                document.documentElement, `::view-transition-group(${name})`,
+            );
+            // Before capture, the pseudo-element's group has no used dimensions.
+            return width.endsWith("px") && height.endsWith("px") ? `${width} x ${height} at ${transform}` : null;
+        };
         const frame = (timestamp: number) => {
             const overlay = document.querySelector<HTMLElement>("[data-room-navigation-overlay]");
             const slide = document.querySelector<HTMLElement>("[data-navigation-slide-active]");
-            const oldSlide = getComputedStyle(document.documentElement, "::view-transition-old(etb-navigation-content)");
-            const newSlide = getComputedStyle(document.documentElement, "::view-transition-new(etb-navigation-content)");
+            const oldSlide = getComputedStyle(document.documentElement, "::view-transition-old(etb-navigation-outgoing)");
+            const newSlide = getComputedStyle(document.documentElement, "::view-transition-new(etb-navigation-incoming)");
             const header = document.querySelector("[data-site-frame] > [data-navigation-header]");
             const sidebar = document.querySelector("[data-sidebar-navigation]")?.getBoundingClientRect();
             const morphLayer = overlay?.dataset.roomNavigationOverlay === "morph" ? overlay.children[1] : undefined;
@@ -115,7 +122,13 @@ async function sample(page: Page, overlap?: { selected: number; neighbor: number
                 sidebar: sidebar ? { x: sidebar.x, y: sidebar.y } : null,
                 snapshotContainsChrome: Boolean(overlay?.querySelector("[data-navigation-header], [data-sidebar-navigation]")),
                 insideContentViewport: Boolean(overlay?.parentElement?.matches("[data-navigation-viewport]") || slide?.matches("[data-navigation-viewport]")),
-                slide: slide ? { mode: slide.dataset.navigationSlideActive!, old: oldSlide.animationName, next: newSlide.animationName } : null,
+                slide: slide ? {
+                    mode: slide.dataset.navigationSlideActive!,
+                    old: oldSlide.animationName,
+                    next: newSlide.animationName,
+                    oldBox: slideBox("etb-navigation-outgoing"),
+                    nextBox: slideBox("etb-navigation-incoming"),
+                } : null,
             });
             state.roomFrameId = requestAnimationFrame(frame);
         };
@@ -171,6 +184,17 @@ function expectSlide(frames: Frame[], destinationTop: number) {
     expect(playing.some(frame => frame.slide?.mode === "native" &&
         /^etb-navigation-(under-out|pop-out)$/.test(frame.slide.old) &&
         /^etb-navigation-(push-in|under-in)$/.test(frame.slide.next))).toBe(true);
+}
+
+function expectStableSlideBoxes(frames: Frame[]) {
+    const slides = frames.flatMap(({ slide }) =>
+        slide?.mode === "native" && slide.oldBox && slide.nextBox ? [slide] : [],
+    );
+    expect(slides.length).toBeGreaterThan(2);
+    for (const box of ["oldBox", "nextBox"] as const) {
+        expect([...new Set(slides.map(slide => slide[box]))]).toEqual([slides[0][box]]);
+    }
+    expect(slides[0].oldBox).not.toBe(slides[0].nextBox);
 }
 
 for (const [name, viewport] of [
@@ -246,6 +270,7 @@ for (const [name, viewport] of [
             // Native capture may suspend rendering while the route loads.
             expect(waiting.every(frame => frame.scroll === top)).toBe(true);
             expectSlide(frames, 0);
+            expectStableSlideBoxes(frames);
             await expect(page.locator("[data-sidebar-navigation]")).toHaveCount(0);
 
             const readReturn = await sample(page);
@@ -253,7 +278,9 @@ for (const [name, viewport] of [
             await finish(page, "/mine", "slide");
             await expect(search).toHaveValue("Match");
             await expectCentered(page, 63);
-            expectSlide(await readReturn(), await page.evaluate(() => window.scrollY));
+            const returning = await readReturn();
+            expectSlide(returning, await page.evaluate(() => window.scrollY));
+            expectStableSlideBoxes(returning);
         });
 
         test("restores a long detail's exact scroll and clamps a short room's list return", async ({ page }) => {
@@ -275,12 +302,23 @@ for (const [name, viewport] of [
             const readEntry = await sample(page);
             await edit.click();
             await finish(page, roomPath(10, "edit"), "slide");
-            expectSlide(await readEntry(), 0);
+            const entering = await readEntry();
+            expectSlide(entering, 0);
+            expectStableSlideBoxes(entering);
             const readReturn = await sample(page);
+            await page.getByRole("button", { name: "Return from editor" }).click();
+            await finish(page, roomPath(10), "slide");
+            const returning = await readReturn();
+            expectSlide(returning, detailTop);
+            expectStableSlideBoxes(returning);
+
+            await edit.click();
+            await finish(page, roomPath(10, "edit"), "slide");
+            const readHistoryReturn = await sample(page);
             await page.evaluate(() => history.back());
             await finish(page, roomPath(10), "slide");
             expect(await page.evaluate(() => window.scrollY)).toBe(detailTop);
-            expectSlide(await readReturn(), detailTop);
+            expectSlide(await readHistoryReturn(), detailTop);
         });
 
         test("clamps a return at the actual end of a searched list", async ({ page }) => {

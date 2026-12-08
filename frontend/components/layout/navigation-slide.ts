@@ -10,7 +10,8 @@ export type NavigationSlide = {
 
 // Native view transitions belong to the document, not to individual layouts.
 let active: NavigationSlide | undefined;
-const name = "etb-navigation-content";
+const outgoingName = "etb-navigation-outgoing";
+const incomingName = "etb-navigation-incoming";
 const captureTimeout = 2000;
 
 export function startNavigationSlide(
@@ -92,11 +93,9 @@ export function startNavigationSlide(
             return;
         }
         if (nativeAvailable && native) {
-            if (target !== destination) {
-                target.style.removeProperty("view-transition-name");
-                target = destination;
-                target.style.viewTransitionName = name;
-            }
+            if (target !== destination) target.style.removeProperty("view-transition-name");
+            target = destination;
+            target.style.viewTransitionName = incomingName;
             setWidth("new", target);
             target.dataset.navigationSlideActive = "native";
             beginNativeSlideCursor();
@@ -138,9 +137,8 @@ export function startNavigationSlide(
 
     if (typeof document.startViewTransition === "function") {
         nativeAvailable = true;
-        target.style.viewTransitionName = name;
+        target.style.viewTransitionName = outgoingName;
         setWidth("old", target);
-        setWidth("new", target);
         root.dataset.etbNavigation = direction;
         try {
             native = document.startViewTransition(async () => {

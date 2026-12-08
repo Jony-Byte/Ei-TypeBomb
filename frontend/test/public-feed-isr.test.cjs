@@ -520,6 +520,7 @@ test("old native transition callbacks leave the new slide in control of the docu
     assert.equal(old.skip.mock.callCount(), 1);
     assert.equal(cursor.isSlideCursorActive(), false);
 
+    assert.equal(viewport.style.getPropertyValue("view-transition-name"), "etb-navigation-outgoing");
     const update = current.update();
     second.commit(viewport);
     await update;
@@ -535,7 +536,7 @@ test("old native transition callbacks leave the new slide in control of the docu
     await old.finished.promise;
 
     assert.equal(viewport.dataset.navigationSlideActive, "native");
-    assert.equal(viewport.style.getPropertyValue("view-transition-name"), "etb-navigation-content");
+    assert.equal(viewport.style.getPropertyValue("view-transition-name"), "etb-navigation-incoming");
     assert.equal(root.dataset.etbNavigation, "pop");
     assert.equal(root.style.getPropertyValue("--etb-navigation-old-width"), "600px");
     assert.equal(root.style.getPropertyValue("--etb-navigation-new-width"), "600px");

@@ -6,12 +6,15 @@ import PlayRoom from "./PlayRoom";
 import RoomShareActions from "./RoomShareActions";
 import RoomSaveAction from "./RoomSaveAction";
 import { getAnswerModeOptions } from "@/lib/answer-mode";
-import { getProfilePath, getRoomPath, withRoomQuery } from "@/lib/room/urls";
+import { getRoomPath, withRoomQuery } from "@/lib/room/urls";
 import Shell from "@/components/layout/Shell";
 import RoomPasswordGate from "./RoomPasswordGate";
 import RoomExplanation from "./RoomExplanation";
 import type { RoomRequest } from "@/lib/room/user-route";
-import Button from "@/components/ui/Button";
+import RoomAuthorLink from "./RoomAuthorLink";
+import { Suspense } from "react";
+import RelatedRooms from "./RelatedRooms";
+import { getRelatedRooms } from "@/lib/room/related-rooms";
 
 export default async function RoomPage({ link, username, query }: RoomRequest) {
     const result = await getRoomPageDataFromLink(link, username ?? undefined);
@@ -51,7 +54,8 @@ export default async function RoomPage({ link, username, query }: RoomRequest) {
 
     return (
         <RoomDetailShell title={title} roomId={result.id}>
-            <section className="w-full flex-col flex gap-4">
+            <div className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-4">
+            <section className="order-1 w-full flex-col flex gap-4">
                 <div className="flex w-full p-4 flex-col gap-4 rounded-lg bg-(--color-background-secondary)">
                     {room.explanation && (
                         <RoomExplanation
@@ -109,16 +113,7 @@ export default async function RoomPage({ link, username, query }: RoomRequest) {
                     </div>
                 </div>
                 {author && (
-                    <Button
-                        variant="text"
-                        font="mono"
-                        href={getProfilePath(author.username)}
-                        navigation="pop"
-                        navigationScope="root"
-                        className="self-start underline"
-                    >
-                        @{author.username}
-                    </Button>
+                    <RoomAuthorLink username={author.username} />
                 )}
                 <RoomShareActions
                     roomPath={canonicalPath}
@@ -137,17 +132,7 @@ export default async function RoomPage({ link, username, query }: RoomRequest) {
                     )}
             </section>
 
-            <PlayRoom
-                roomId={result.id}
-                visibility={room.visibility ?? "unlisted"}
-                room={address}
-                alreadyAuthorized={result.authorized}
-                itemCount={itemCount}
-                availableAnswerModes={availableAnswerModes}
-                isOwner={isOwner}
-            />
-
-            <section className="flex w-full flex-col gap-4 rounded-lg bg-(--color-background-secondary) px-4 py-4">
+            <section className="order-3 flex w-full flex-col gap-4 rounded-lg bg-(--color-background-secondary) px-4 py-4">
                 {items.length > 0 ? (
                     items.map((item, index) => (
                         <div
@@ -174,6 +159,34 @@ export default async function RoomPage({ link, username, query }: RoomRequest) {
                     </p>
                 )}
             </section>
+            </div>
+            <div className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-4">
+                <div className="order-2 w-full">
+            <PlayRoom
+                roomId={result.id}
+                visibility={room.visibility ?? "unlisted"}
+                room={address}
+                alreadyAuthorized={result.authorized}
+                itemCount={itemCount}
+                availableAnswerModes={availableAnswerModes}
+                isOwner={isOwner}
+            />
+
+                </div>
+                <Suspense fallback={<span hidden data-related-rooms-pending />}>
+                    <RelatedRoomSection roomId={result.id} />
+                </Suspense>
+            </div>
         </RoomDetailShell>
+    );
+}
+
+async function RelatedRoomSection({ roomId }: { roomId: string }) {
+    const rooms = await getRelatedRooms(roomId);
+    if (!rooms.length) return null;
+    return (
+        <div className="order-4 w-full">
+            <RelatedRooms rooms={rooms} />
+        </div>
     );
 }

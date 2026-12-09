@@ -1,6 +1,6 @@
 "use client";
 
-import { getProfileUsername, getRoomSubroute } from "@/lib/room/urls";
+import { getProfileMorphKey, getProfileUsername, getRoomSubroute } from "@/lib/room/urls";
 import { getRoomListNavigationItems } from "@/lib/room/list-navigation";
 
 import { Component, createContext, useContext, type ReactNode, type RefObject } from "react";
@@ -16,6 +16,8 @@ type Entry = {
     path: string;
     kind: "list" | "detail" | "editor" | null;
     roomKey?: string;
+    // Only an author-link push creates a profile return destination.
+    profileMorphKey?: string;
     top: number;
     previous?: Entry;
     // A room visit keeps its own selection even if the list entry is reused.
@@ -30,6 +32,8 @@ type Request = {
     direction: NavigationDirection;
     from: Entry;
     history?: Entry;
+    relatedRoomKey?: string;
+    profileMorphKey?: string;
     selection?: RoomListSelection;
     center?: boolean;
     source?: HTMLElement;
@@ -72,6 +76,7 @@ export default class RoomNavigation extends Component<Props> {
     private current?: Entry;
     private lastListPath = "/";
     private request?: Request;
+    private pendingBack?: { from: Entry; path: string };
     private waiting?: Commit;
     private disposeAnimation?: () => void;
     private sequence = 0;
@@ -112,6 +117,7 @@ export default class RoomNavigation extends Component<Props> {
             kind,
             top: 0,
             previous: request?.from,
+            profileMorphKey: request?.profileMorphKey,
             selectedRoom: request?.from.kind === "list" ? request.from.selection : undefined,
         };
         entry.kind = kind;
@@ -139,13 +145,32 @@ export default class RoomNavigation extends Component<Props> {
     };
 
     listBackPath = (path: string | null) => {
-        const entry = this.request?.path === normalize(path ?? "/")
-            ? this.request.history ?? this.request.from
-            : this.current;
+        const normalized = normalize(path ?? "/");
+        const request = this.request?.path === normalized ? this.request : undefined;
+        const entry = request ? request.history ?? request.from : this.current;
+        // During a push the destination has not been recorded yet. During a
+        // history traversal, use the restored entry's own predecessor instead.
+        const previousVisit = request && !request.history
+            ? request.from
+            : entry?.previous;
+        if (previousVisit?.kind === "detail") return previousVisit.path;
+
         for (let previous = entry; previous?.kind; previous = previous.previous) {
             if (previous.kind === "list") return previous.path;
         }
         return this.lastListPath;
+    };
+
+    profileBackPath = (path: string | null) => {
+        const normalized = normalize(path ?? "/");
+        const request = this.request?.path === normalized ? this.request : undefined;
+        if (request && !request.history) {
+            return request.profileMorphKey ? request.from.path : undefined;
+        }
+        const entry = request?.history ?? this.current;
+        return entry?.path === normalized && entry.profileMorphKey
+            ? entry.previous?.path
+            : undefined;
     };
 
     private clearVisual() {
@@ -163,8 +188,16 @@ export default class RoomNavigation extends Component<Props> {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey
             || !(event.target instanceof Element)) return;
         const link = event.target.closest<HTMLAnchorElement>("a[href]");
-        if (link && !link.download && (!link.target || link.target === "_self")
-            && normalize(link.pathname) !== this.current?.path) this.cancel();
+        if (!link || link.download || (link.target && link.target !== "_self")) return;
+        const path = normalize(link.pathname);
+        // Do not cancel an acknowledged popstate while its destination is still
+        // rendering, or send another history.back() for the same visit.
+        if (link.origin === window.location.origin && this.pendingBack?.from === this.current
+            && this.pendingBack?.path === path) {
+            event.preventDefault();
+            return;
+        }
+        if (path !== this.current?.path) this.cancel();
     };
 
     rememberEditorRoomPath = (id: string, path: string) => {
@@ -191,6 +224,9 @@ export default class RoomNavigation extends Component<Props> {
         const from = this.current;
         const path = normalize(window.location.pathname);
         const history = this.entries.get(event.state?.[historyKey]);
+        if (this.pendingBack && (this.pendingBack.from !== from || this.pendingBack.path !== path)) {
+            this.pendingBack = undefined;
+        }
         this.cancel();
         if (!from || history === from) return;
         from.top = window.scrollY;
@@ -208,9 +244,20 @@ export default class RoomNavigation extends Component<Props> {
             return;
         }
         const center = history.kind === "list" && from.previous === history && !!from.selectedRoom?.roomId;
+        const direction = from.id > history.id ? "pop" : "push";
+        // For adjacent detail visits the newer room's ID is the shared key
+        // between its detail shell and the card on the older room's page.
+        const relatedRoomKey = from.kind === "detail" && history.kind === "detail"
+            && (direction === "pop" ? from.previous === history : history.previous === from)
+            ? (direction === "pop" ? from : history).roomKey
+            : undefined;
+        const profileVisit = direction === "pop" ? from : history;
+        const sourceVisit = direction === "pop" ? history : from;
+        const profileMorphKey = profileVisit.previous === sourceVisit
+            ? profileVisit.profileMorphKey
+            : undefined;
         this.request = {
-            path, from, history, center,
-            direction: from.id > history.id ? "pop" : "push",
+            path, from, history, center, direction, relatedRoomKey, profileMorphKey,
             selection: history.kind === "list"
                 ? center ? from.selectedRoom : history.selection ?? history.returnSelection
                 : undefined,
@@ -222,12 +269,24 @@ export default class RoomNavigation extends Component<Props> {
         const url = new URL(target, window.location.href);
         const path = normalize(url.pathname);
         if (!from || url.origin !== window.location.origin || path === from.path) return false;
+        if (direction === "pop" && this.pendingBack?.from === from && this.pendingBack.path === path) return true;
         if (direction === "pop" && from.previous?.path === path && normalize(window.location.pathname) === from.path) {
             this.cancel();
-            this.props.back();
+            this.pendingBack = { from, path };
+            try {
+                this.props.back();
+            } catch (error) {
+                this.pendingBack = undefined;
+                throw error;
+            }
             return true;
         }
-        const opensProfile = from.kind === "detail" && getProfileUsername(path.slice(1)) !== null;
+        const username = getProfileUsername(path.slice(1));
+        const opensProfile = from.kind === "detail" && username !== null;
+        const profileMorphKey = opensProfile && username !== null
+            && source?.dataset.navigationMorphTarget === getProfileMorphKey(username)
+            ? getProfileMorphKey(username)
+            : undefined;
         if (!source && !isEditor(path) && !opensProfile) return false;
 
         this.cancel();
@@ -235,7 +294,8 @@ export default class RoomNavigation extends Component<Props> {
         const key = direction === "pop" && listPaths.has(path) ? source?.dataset.navigationMorphTarget : undefined;
         this.request = {
             path, from, direction: opensProfile ? "push" : direction, source,
-            slide: opensProfile,
+            profileMorphKey,
+            slide: opensProfile && !profileMorphKey,
             selection: key ? { roomId: key, keyword: "", scrollTop: 0 } : undefined,
             center: Boolean(key),
         };
@@ -281,9 +341,9 @@ export default class RoomNavigation extends Component<Props> {
             return { kind: "slide", animation: capturePageSlide(viewport) };
         }
         if (!viewport.hasAttribute("data-room-browse")) return;
-        const key = request.from.kind === "list"
+        const key = request.profileMorphKey ?? (request.from.kind === "list"
             ? request.history?.selectedRoom?.roomId
-            : request.center ? request.from.roomKey : undefined;
+            : request.center ? request.from.roomKey : request.relatedRoomKey);
         const source = request.source ?? morphTarget(viewport, key);
         if (!source || !viewport.contains(source)) return;
         const animation = capturePageMorph(viewport, source);
@@ -292,6 +352,7 @@ export default class RoomNavigation extends Component<Props> {
 
     componentDidUpdate(previous: Props, _state: unknown, commit: Commit | null) {
         if (previous.pathname === this.props.pathname) return;
+        this.pendingBack = undefined;
         this.request = undefined;
         const request = commit?.request;
         const matches = request?.path === this.path();
@@ -314,7 +375,52 @@ export default class RoomNavigation extends Component<Props> {
 
         // Scroll also on reduced motion and when a redirect prevents capture.
         window.scrollTo({ top: matches ? request?.history?.top ?? 0 : 0, behavior: "instant" });
-        if (matches) this.play(commit);
+        if (matches && !this.waitForRelatedCard(commit)) this.play(commit);
+    }
+
+    private waitForRelatedCard(commit: Commit) {
+        const { request, visual } = commit;
+        const key = request.relatedRoomKey;
+        const viewport = this.contentViewport();
+        const detail = viewport?.querySelector("[data-room-detail]");
+        const pending = "[data-related-rooms-pending]";
+        if (!key || !viewport || request.direction !== "pop" || !detail?.querySelector(pending)
+            || morphTarget(viewport, key)) return false;
+
+        // The restored page can commit its shell before the card streams in.
+        // Keep the outgoing frame visible until we can measure the live card.
+        const animation = visual?.kind === "morph" ? visual.animation : undefined;
+        const initialTop = window.scrollY;
+        const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+        const onMotion = () => {
+            if (motion.matches) animation?.dispose();
+        };
+        const stopWaiting = () => {
+            observer.disconnect();
+            window.clearTimeout(timeout);
+            motion.removeEventListener("change", onMotion);
+        };
+        const finish = () => {
+            stopWaiting();
+            this.disposeAnimation = undefined;
+            // The shorter fallback may have clamped the first restoration.
+            if (window.scrollY === initialTop) {
+                window.scrollTo({ top: request.history?.top ?? 0, behavior: "instant" });
+            }
+            this.play(commit);
+        };
+        const observer = new MutationObserver(() => {
+            if (morphTarget(viewport, key) || !detail.querySelector(pending)) finish();
+        });
+        const timeout = window.setTimeout(finish, 1500);
+        this.disposeAnimation = () => {
+            stopWaiting();
+            animation?.dispose();
+        };
+        observer.observe(viewport, { childList: true, subtree: true });
+        motion.addEventListener("change", onMotion);
+        animation?.hold(viewport);
+        return true;
     }
 
     private holdSlide(viewport: HTMLElement, animation: ReturnType<typeof capturePageSlide>) {
@@ -348,7 +454,10 @@ export default class RoomNavigation extends Component<Props> {
     private play({ request, visual }: Commit) {
         this.clearVisual();
         const viewport = this.contentViewport();
-        if (!viewport || !visual || prefersReducedMotion()) return;
+        if (!viewport || !visual || prefersReducedMotion()) {
+            visual?.animation.dispose();
+            return;
+        }
         const { animation } = visual;
         const finish = () => {
             if (this.disposeAnimation === animation.dispose) this.clearVisual();

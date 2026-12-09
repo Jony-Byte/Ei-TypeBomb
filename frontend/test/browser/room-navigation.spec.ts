@@ -20,7 +20,7 @@ type Frame = {
 const feed = "http://127.0.0.1:3102/latest";
 const roomPath = (id: number, mode?: RoomSubroute) => getRoomPath(fixtureRoomAddress("room-" + id), mode);
 const roomUrl = (id: number, mode?: RoomSubroute) => new URL(roomPath(id, mode), feed).href;
-type TransitionWindow = Window & { roomTransitions: { pathname: string; mode: string }[] };
+type TransitionWindow = Window & { roomTransitions: { pathname: string; mode: string; target?: string }[] };
 
 async function openList(page: Page, {
     path = "/latest",
@@ -31,6 +31,14 @@ async function openList(page: Page, {
         windowWithTransitions.roomTransitions = [];
         new MutationObserver(records => {
             for (const record of records) {
+                if (record.type === "attributes" && record.target instanceof HTMLElement
+                    && record.target.hasAttribute("data-navigation-morphing")) {
+                    windowWithTransitions.roomTransitions.push({
+                        pathname: location.pathname,
+                        mode: "morph",
+                        target: record.target.dataset.navigationMorphTarget,
+                    });
+                }
                 for (const node of record.addedNodes) {
                     if (!(node instanceof HTMLElement) || !node.dataset.roomNavigationOverlay) continue;
                     windowWithTransitions.roomTransitions.push({
@@ -38,7 +46,7 @@ async function openList(page: Page, {
                     });
                 }
             }
-        }).observe(document, { childList: true, subtree: true });
+        }).observe(document, { childList: true, subtree: true, attributeFilter: ["data-navigation-morphing"] });
     });
     await page.route("**/api/room-list-viewer", async route => {
         if (route.request().isNavigationRequest()) return route.continue();
@@ -126,11 +134,12 @@ async function sample(page: Page, overlap?: { selected: number; neighbor: number
     });
 }
 
-async function finish(page: Page, path: string, mode: "slide" | "morph") {
+async function finish(page: Page, path: string, mode: "slide" | "morph", target?: string) {
     await expect(page).toHaveURL(new URL(path, feed).href);
-    await page.waitForFunction(({ path, mode }) =>
-        (window as unknown as TransitionWindow).roomTransitions.some(entry => entry.pathname === path && entry.mode === mode),
-    { path, mode });
+    await page.waitForFunction(({ path, mode, target }) =>
+        (window as unknown as TransitionWindow).roomTransitions.some(entry =>
+            entry.pathname === path && entry.mode === mode && (!target || entry.target === target)),
+    { path, mode, target });
     await expect(overlay(page)).toHaveCount(0);
     await page.evaluate(() => {
         (window as unknown as TransitionWindow).roomTransitions.length = 0;
@@ -527,4 +536,138 @@ test("mobile browse navigation keeps the same sidebar DOM and horizontal offset"
     await expectSidebar("/mine");
     await page.goForward();
     await expectSidebar("/saved");
+});
+
+
+test("related room history still works with reduced motion", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openList(page, { path: roomPath(70) });
+    const back = page.getByRole("link", { name: "戻る", exact: true });
+    await card(page, 71).locator(".room-card-link").click();
+    await expect(page).toHaveURL(roomUrl(71));
+    await expect(back).toHaveAttribute("href", roomPath(70));
+    await card(page, 72).getByRole("link", { name: "ルームを開く" }).click();
+    await expect(page).toHaveURL(roomUrl(72));
+    await expect(back).toHaveAttribute("href", roomPath(71));
+    await back.click();
+    await expect(page).toHaveURL(roomUrl(71));
+    await expect(back).toHaveAttribute("href", roomPath(70));
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(roomUrl(70));
+    await page.goForward();
+    await expect(page).toHaveURL(roomUrl(71));
+    await expect(back).toHaveAttribute("href", roomPath(70));
+    await page.goBack();
+    await expect(page).toHaveURL(roomUrl(70));
+    expect(await page.evaluate(() => (window as unknown as TransitionWindow).roomTransitions)).toEqual([]);
+});
+
+test("related room history morphs between the correct cards and restores scroll", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await openList(page);
+    // RoomGrid renders 24 cards at a time; reveal the third page before opening room 70.
+    for (const last of [23, 47]) {
+        await card(page, last).evaluate(element =>
+            element.scrollIntoView({ block: "end", behavior: "instant" }),
+        );
+        await expect(card(page, last + 1)).toBeAttached();
+    }
+    await expect(card(page, 70)).toBeAttached();
+    await card(page, 70).locator(".room-card-link").click();
+    await finish(page, roomPath(70), "morph", "room-70");
+    const back = page.getByRole("link", { name: "戻る", exact: true });
+
+    await card(page, 71).evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
+    const firstScroll = await page.evaluate(() => window.scrollY);
+    expect(firstScroll).toBeGreaterThan(0);
+    await card(page, 71).locator(".room-card-link").click();
+    await finish(page, roomPath(71), "morph", "room-71");
+    await expect(back).toHaveAttribute("href", roomPath(70));
+
+    await card(page, 72).evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
+    const secondScroll = await page.evaluate(() => window.scrollY);
+    await card(page, 72).getByRole("link", { name: "ルームを開く" }).click();
+    await finish(page, roomPath(72), "morph", "room-72");
+    await expect(back).toHaveAttribute("href", roomPath(71));
+
+    await back.click();
+    await finish(page, roomPath(71), "morph", "room-72");
+    expect(await page.evaluate(() => window.scrollY)).toBeCloseTo(secondScroll, 0);
+    await expect(back).toHaveAttribute("href", roomPath(70));
+    await page.keyboard.press("Escape");
+    await finish(page, roomPath(70), "morph", "room-71");
+    expect(await page.evaluate(() => window.scrollY)).toBeCloseTo(firstScroll, 0);
+
+    await page.goForward();
+    await finish(page, roomPath(71), "morph", "room-71");
+    expect(await page.evaluate(() => window.scrollY)).toBeCloseTo(secondScroll, 0);
+    await page.goBack();
+    await finish(page, roomPath(70), "morph", "room-71");
+    expect(await page.evaluate(() => window.scrollY)).toBeCloseTo(firstScroll, 0);
+    await back.click();
+    await finish(page, "/latest", "morph", "room-70");
+    await expectCentered(page, 70);
+});
+
+test("related room back waits for a card behind Suspense", async ({ page }) => {
+    await openList(page, { path: roomPath(70) });
+    await card(page, 71).evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
+    const scroll = await page.evaluate(() => window.scrollY);
+    await card(page, 71).locator(".room-card-link").click();
+    await finish(page, roomPath(71), "morph", "room-71");
+
+    await page.evaluate(() => {
+        let release!: () => void;
+        const ready = new Promise<void>(resolve => { release = resolve; });
+        window.fixtureRelatedRoomsGate = { roomId: "room-70", ready, release };
+    });
+    await page.goBack();
+    await expect(page.locator("[data-related-rooms-pending]")).toHaveCount(1);
+    await expect(card(page, 71)).toHaveCount(0);
+    await expect(overlay(page)).toHaveAttribute("data-room-navigation-overlay", "morph");
+    await page.evaluate(() => window.fixtureRelatedRoomsGate?.release());
+    await finish(page, roomPath(70), "morph", "room-71");
+    expect(await page.evaluate(() => window.scrollY)).toBeCloseTo(scroll, 0);
+});
+
+
+test("author link morphs into a profile and reverses to the original room", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await openList(page, { path: roomPath(10) });
+    const profile = "/@fixture_owner.test";
+    const key = "profile:fixture_owner.test";
+    const author = page.getByRole("link", { name: "@fixture_owner.test", exact: true });
+    const back = page.getByRole("link", { name: "戻る", exact: true });
+
+    await author.click();
+    await finish(page, profile, "morph", key);
+    await expect(back).toHaveAttribute("href", roomPath(10));
+    await back.click();
+    await finish(page, roomPath(10), "morph", key);
+    await expect(author).toBeVisible();
+
+    await page.goForward();
+    await finish(page, profile, "morph", key);
+    await expect(back).toHaveAttribute("href", roomPath(10));
+    await page.goBack();
+    await finish(page, roomPath(10), "morph", key);
+
+    await author.click();
+    await finish(page, profile, "morph", key);
+    await page.keyboard.press("Escape");
+    await finish(page, roomPath(10), "morph", key);
+});
+
+test("author link returns to an existing profile visit with the room card morph", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const profile = "/@fixture_owner.test";
+    await openList(page, { path: profile });
+    const back = page.getByRole("link", { name: "戻る", exact: true });
+    await expect(back).toHaveCount(0);
+
+    await card(page, 10).locator(".room-card-link").click();
+    await finish(page, roomPath(10), "morph", "room-10");
+    await page.getByRole("link", { name: "@fixture_owner.test", exact: true }).click();
+    await finish(page, profile, "morph", "room-10");
+    await expect(back).toHaveCount(0);
 });

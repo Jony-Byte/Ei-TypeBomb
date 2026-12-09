@@ -22,6 +22,7 @@ type ShellProps = {
     back?: string;
     onBackClicked?: () => void;
     morphTarget?: boolean | string;
+    morphTargetKind?: "room" | "profile";
     roomEditor?: boolean;
     inert?: boolean;
 };
@@ -38,6 +39,7 @@ export default function Shell({
     back,
     onBackClicked,
     morphTarget = false,
+    morphTargetKind = "room",
     roomEditor = false,
     inert,
 }: ShellProps) {
@@ -97,7 +99,9 @@ export default function Shell({
             <div
                 ref={morphRef}
                 data-room-detail={
-                    typeof morphTarget === "string" ? "" : undefined
+                    typeof morphTarget === "string" && morphTargetKind === "room"
+                        ? ""
+                        : undefined
                 }
                 data-navigation-morph-target={
                     typeof morphTarget === "string"
@@ -114,7 +118,7 @@ export default function Shell({
             >
                 {title && (
                     <div
-                        className={`relative mb-8 flex items-center w-full px-4`}
+                        className={`relative mb-8 flex items-center w-full px-4 ${sizeClass}`}
                     >
                         {(showBackButton || backHref) && (
                             <ShellBackButton

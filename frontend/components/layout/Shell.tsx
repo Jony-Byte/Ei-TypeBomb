@@ -6,7 +6,6 @@ import { useRouter } from "next/navigation";
 import Button from "../ui/Button";
 import { matchesShortcut } from "@/lib/keyboard-shortcuts";
 
-/** Register a custom back control with its containing Shell. */
 export function ShellBackButton(props: React.ComponentProps<typeof Button>) {
     return <Button {...props} aria-keyshortcuts="Escape" />;
 }
@@ -24,6 +23,7 @@ type ShellProps = {
     onBackClicked?: () => void;
     morphTarget?: boolean | string;
     roomEditor?: boolean;
+    inert?: boolean;
 };
 
 export default function Shell({
@@ -39,6 +39,7 @@ export default function Shell({
     onBackClicked,
     morphTarget = false,
     roomEditor = false,
+    inert,
 }: ShellProps) {
     const router = useRouter();
     const morphRef = useRef<HTMLDivElement>(null);
@@ -63,8 +64,6 @@ export default function Shell({
             );
             if (!control) return;
             event.preventDefault();
-            // Keep the real Button/Link navigation path, including morph, slide,
-            // history direction, scroll restoration and custom onClick callbacks.
             control.click();
         };
         document.addEventListener("keydown", onKeyDown);
@@ -90,6 +89,7 @@ export default function Shell({
     return (
         <div
             ref={shellRef}
+            inert={inert}
             data-shell-root
             className="flex flex-col items-center w-full"
             data-room-editor={roomEditor ? "" : undefined}
@@ -114,7 +114,7 @@ export default function Shell({
             >
                 {title && (
                     <div
-                        className={`relative mb-8 flex items-center ${(showBackButton || backHref) && "max-w-[calc(100vw-32px)]"} px-8`}
+                        className={`relative mb-8 flex items-center w-full px-4`}
                     >
                         {(showBackButton || backHref) && (
                             <ShellBackButton
@@ -141,12 +141,14 @@ export default function Shell({
                                 }
                             />
                         )}
-                        <h1
-                            className="w-fit max-w-full text-2xl font-bold font-mono"
-                            data-cursor="text"
-                        >
-                            {title}
-                        </h1>
+                        <div className="w-full flex justify-center">
+                            <h1
+                                className="w-fit max-w-full text-2xl font-bold font-mono"
+                                data-cursor="text"
+                            >
+                                {title}
+                            </h1>
+                        </div>
                     </div>
                 )}
 

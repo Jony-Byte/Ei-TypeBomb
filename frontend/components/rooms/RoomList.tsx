@@ -25,9 +25,9 @@ import {
     useRoomListViewer,
     type FeedCurrentUser,
 } from "@/components/rooms/RoomListViewerProvider";
-import { getRoomListNavigationItems } from "@/lib/room/list-navigation";
 import type { RoomListSelection } from "@/lib/room/list-return";
-import { rankKeywordRooms } from "@/lib/room/exam-search";
+import { applyRoomSearch, parseRankedRoomIds, usesSemanticRoomSearch } from "@/lib/room/list-search";
+import ProfileHeader from "@/components/profile/ProfileHeader";
 
 const EMPTY_SAVED_ROOM_IDS: string[] = [];
 
@@ -85,7 +85,7 @@ function RoomListContent({
     const [keyword, setKeyword] = useState(
         () => returnSelection?.keyword ?? "",
     );
-    const semanticSearch = view === "recommended" || view === "latest";
+    const semanticSearch = usesSemanticRoomSearch(view);
     const [rankedIds, setRankedIds] = useState<string[] | null>(null);
     const [fallbackQuery, setFallbackQuery] = useState("");
     const [searching, setSearching] = useState(false);
@@ -133,14 +133,12 @@ function RoomListContent({
                 setRankedIds(null);
                 setFallbackQuery(query);
             } else {
-                if (
-                    !Array.isArray(result?.ids) ||
-                    !result.ids.every((id: unknown) => typeof id === "string")
-                ) {
+                const ids = parseRankedRoomIds(result);
+                if (ids === null) {
                     throw new Error("ルームのAI検索の応答形式が不正です。");
                 }
                 setFallbackQuery("");
-                setRankedIds(result.ids);
+                setRankedIds(ids);
             }
         } catch (error) {
             if (!controller.signal.aborted) {
@@ -187,6 +185,21 @@ function RoomListContent({
     const isOwnProfile = Boolean(
         profile?.ownerId && profile.ownerId === currentUserId,
     );
+    useEffect(() => {
+        if (
+            !isOwnProfile ||
+            !profile ||
+            !currentUser ||
+            currentUser.username === profile.username
+        )
+            return;
+        reconcile({
+            currentUser: { ...currentUser, username: profile.username },
+            ownedRoomIds: snapshot.ownedRoomIds,
+            savedRoomIds: null,
+        });
+    }, [currentUser, isOwnProfile, profile, reconcile, snapshot.ownedRoomIds]);
+
     const myRooms = useMemo(() => {
         if (!currentUser) return [];
         if (!deferViewer && currentUser.id === initialCurrentUser?.id)
@@ -207,8 +220,6 @@ function RoomListContent({
         : snapshot.savedRoomIds;
     const viewerLoading = deferViewer && snapshot.status === "idle";
     const viewerError = deferViewer && snapshot.status === "error";
-
-    const navigationItems = getRoomListNavigationItems(!!currentUser);
 
     const roomsInView = useMemo(() => {
         if (profile) {
@@ -247,12 +258,12 @@ function RoomListContent({
     const filteredRooms = useMemo(() => {
         if (semanticSearch && !fallbackQuery) {
             if (!rankedIds) return roomsInView;
-            const byId = new Map(roomsInView.map((room) => [room.id, room]));
-            return rankedIds.flatMap((id) => byId.get(id) ?? []);
+            return applyRoomSearch(roomsInView, "", rankedIds);
         }
-        return rankKeywordRooms(
-            semanticSearch ? fallbackQuery : deferredKeyword,
+        return applyRoomSearch(
             roomsInView,
+            semanticSearch ? fallbackQuery : deferredKeyword,
+            null,
         );
     }, [
         roomsInView,
@@ -325,21 +336,13 @@ function RoomListContent({
         }
     };
 
-    const viewTitle =
-        navigationItems.find((item) => item.value === view)?.label ??
-        "おすすめ";
-
     return (
-        <Shell size="xlarge" title={profile?.displayName ?? viewTitle}>
+        <Shell size="xlarge">
             {profile && (
-                <div className="flex w-full flex-col gap-4">
-                    <p className="font-mono text-xl">@{profile.username}</p>
-                    {profile.bio && (
-                        <p className="whitespace-pre-wrap wrap-anywhere">
-                            {profile.bio}
-                        </p>
-                    )}
-                </div>
+                <ProfileHeader
+                    profile={profile}
+                    ownerId={isOwnProfile ? profile.ownerId : undefined}
+                />
             )}
             <div className="flex w-full items-center justify-between gap-4">
                 <form

@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { startNavigationProgress } from "@/lib/navigation-progress";
 import Input from "@/components/ui/Input";
 import Button from "@/components/ui/Button";
+import Menu, { type MenuItem } from "@/components/ui/Menu";
 import MorphDialog from "@/components/ui/MorphDialog";
-import Selection from "@/components/ui/Selection";
 import {
     type AnswerModeOption,
     normalizeAnswerMode,
@@ -28,6 +28,12 @@ import type { RoomVisibility } from "@/type";
 import { getRoomPath, withRoomQuery, type RoomAddress } from "@/lib/room/urls";
 
 type PlayMode = "online" | "offline";
+const offlineMenuItems: Record<OfflineAnswerMode, Pick<MenuItem, "label" | "icon">> = {
+    input: { label: "タイピング", icon: "keyboard" },
+    selection: { label: "選択問題", icon: "menu" },
+    card: { label: "カード", icon: "playingCardsFan" },
+};
+
 const validDisplayName = (name: string) =>
     name.trim().length > 0 &&
     name.trim().length <= 50 &&
@@ -57,25 +63,17 @@ export default function PlayRoom({
     const [showPasswordField, setShowPasswordField] = useState(false);
     const [roomPassword, setRoomPassword] = useState("");
     const [displayName, setDisplayName] = useState("");
-    const [answerMode, setAnswerMode] =
-        useState<OfflineAnswerMode>(() =>
-            normalizeAnswerMode(undefined, availableAnswerModes),
-        );
-
-    const effectiveAnswerMode = normalizeAnswerMode(
-        answerMode,
+    const defaultAnswerMode = normalizeAnswerMode(
+        undefined,
         availableAnswerModes,
     );
     const cardOnly = availableAnswerModes.length === 1;
     const needsPassword = showPasswordField && !alreadyAuthorized;
-    const answerModeSelection = Math.max(
-        0,
-        availableAnswerModes.findIndex(
-            (option) => option.value === effectiveAnswerMode,
-        ),
-    );
     const [activeDialog, setActiveDialog] = useState<PlayMode | null>(null);
     const [joining, setJoining] = useState<PlayMode | null>(null);
+    const joinPending = useRef(false);
+    const [pendingAnswerMode, setPendingAnswerMode] =
+        useState<OfflineAnswerMode>(defaultAnswerMode);
     const [turnstile, setTurnstile] = useState(false);
     const [turnstileMode, setTurnstileMode] = useState<PlayMode | null>(null);
     const [turnstileAnswerMode, setTurnstileAnswerMode] =
@@ -144,6 +142,8 @@ export default function PlayRoom({
             return;
         }
 
+        if (joinPending.current) return;
+        joinPending.current = true;
         setJoining(mode);
         setError("");
 
@@ -168,15 +168,21 @@ export default function PlayRoom({
                 mode,
             });
             setError(result);
+            joinPending.current = false;
             setJoining(null);
         } catch (reason) {
             console.error("Failed to authorize room:", reason);
             setError("セットの認証に失敗しました。もう一度お試しください。");
+            joinPending.current = false;
             setJoining(null);
         }
     };
 
-    const handleContinue = (mode: PlayMode) => {
+    const handleContinue = (
+        mode: PlayMode,
+        selectedAnswerMode: OfflineAnswerMode = defaultAnswerMode,
+    ) => {
+        if (joinPending.current || turnstile) return;
         if (itemCount === 0) {
             setError(
                 "このセットには単語がありません。セットの所有者が単語を追加するまでプレイできません。",
@@ -185,7 +191,6 @@ export default function PlayRoom({
         }
 
         setError("");
-        const selectedAnswerMode = effectiveAnswerMode;
         if (mode === "online" && !isSignedIn) {
             if (!validDisplayName(displayName)) {
                 setError("表示名を入力してください（50文字以内）。");
@@ -204,63 +209,69 @@ export default function PlayRoom({
         void handleSignIn(undefined, mode, selectedAnswerMode);
     };
 
-    const renderModeDialog = (mode: PlayMode) => {
+    const renderPlayControl = (mode: PlayMode) => {
         const isOnline = mode === "online";
         const isActive = activeDialog === mode;
         const needsDisplayName = isOnline && !isSignedIn;
-        const directPlay = !needsPassword && (isOnline ? isSignedIn : cardOnly);
-        const title = needsDisplayName
-            ? "表示名"
-            : isOnline || cardOnly
-              ? "パスワード"
-              : "出題形式";
+        const chooseAnswerMode = !isOnline && !cardOnly;
+        const needsDialog = needsDisplayName || needsPassword;
+        const selectMode = (answerMode: OfflineAnswerMode) => {
+            if (joinPending.current || turnstile) return;
+            if (!needsDialog) {
+                handleContinue(mode, answerMode);
+                return;
+            }
+            setError("");
+            setPendingAnswerMode(answerMode);
+            if (needsDisplayName) {
+                try {
+                    setDisplayName(
+                        (localStorage.getItem("display-name") ?? "").slice(0, 50),
+                    );
+                } catch {
+                    // The dialog remains usable when browser storage is unavailable.
+                }
+            }
+            setActiveDialog(mode);
+        };
         const button = (
             <Button
-                onClick={() => {
-                    if (directPlay) {
-                        handleContinue(mode);
-                        return;
-                    }
-                    setError("");
-                    if (needsDisplayName) {
-                        try {
-                            setDisplayName(
-                                (localStorage.getItem("display-name") ?? "").slice(0, 50),
-                            );
-                        } catch {
-                            // The dialog remains usable when browser storage is unavailable.
-                        }
-                    } else if (!isOnline) {
-                        setAnswerMode(normalizeAnswerMode(undefined, availableAnswerModes));
-                    }
-                    setActiveDialog(mode);
-                }}
+                onClick={chooseAnswerMode ? undefined : () => selectMode(defaultAnswerMode)}
                 className="w-full"
                 variant="primary"
                 iconName={isOnline ? "users" : "user"}
-                disabled={roomLoading || itemCount === 0 || joining !== null}
+                disabled={roomLoading || itemCount === 0 || joining !== null || turnstile}
                 loading={joining === mode && !isActive}
             >
                 {isOnline ? "オンライン" : "オフライン"}
             </Button>
         );
 
-        if (directPlay) return button;
+        const trigger = chooseAnswerMode ? (
+            <div className="grid">
+                <Menu
+                    name="出題形式"
+                    button={button}
+                    items={availableAnswerModes.map(({ value }) => ({
+                        ...offlineMenuItems[value],
+                        onClick: () => selectMode(value),
+                    }))}
+                />
+            </div>
+        ) : button;
+
+        if (!needsDialog) return trigger;
         return (
             <MorphDialog
                 key={mode}
-                button={button}
-                title={title}
+                button={trigger}
+                title={needsDisplayName ? "表示名" : "パスワード"}
                 description={
-                    showPasswordField && !alreadyAuthorized
-                        ? needsDisplayName
+                    needsDisplayName
+                        ? needsPassword
                             ? "表示名とパスワードを入力してください。"
-                            : isOnline || cardOnly
-                              ? "パスワードを入力してください。"
-                              : "出題形式とパスワードを入力してください。"
-                        : isOnline
-                          ? "表示名を入力してください。"
-                          : "出題形式を選択してください。"
+                            : "表示名を入力してください。"
+                        : "パスワードを入力してください。"
                 }
                 alignment="vertical"
                 size="middle"
@@ -277,19 +288,6 @@ export default function PlayRoom({
                         autoComplete="nickname"
                         disabled={joining !== null}
                     />
-                )}
-                {!isOnline && !cardOnly && (
-                    <div className="w-full flex flex-col gap-2">
-                        <Selection
-                            items={availableAnswerModes.map(
-                                (option) => option.label,
-                            )}
-                            selection={answerModeSelection}
-                            onSelected={(index) =>
-                                setAnswerMode(availableAnswerModes[index].value)
-                            }
-                        />
-                    </div>
                 )}
                 {showPasswordField && !alreadyAuthorized && (
                     <Input
@@ -311,12 +309,14 @@ export default function PlayRoom({
                 )}
 
                 <Button
-                    onClick={() => handleContinue(mode)}
+                    onClick={() => handleContinue(mode, pendingAnswerMode)}
                     className="w-full"
                     variant="primary"
                     disabled={
                         joining !== null ||
-                        (needsDisplayName && !validDisplayName(displayName)) ||
+                        turnstile ||
+                        (needsDisplayName &&
+                            !validDisplayName(displayName)) ||
                         (showPasswordField &&
                             !alreadyAuthorized &&
                             !roomPassword)
@@ -334,8 +334,8 @@ export default function PlayRoom({
         <div className="flex w-full flex-col gap-4">
             {!roomLoading && (
                 <div className="grid w-full grid-cols-2 gap-4">
-                    {renderModeDialog("online")}
-                    {renderModeDialog("offline")}
+                    {renderPlayControl("online")}
+                    {renderPlayControl("offline")}
                 </div>
             )}
 

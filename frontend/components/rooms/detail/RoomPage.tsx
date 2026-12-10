@@ -45,7 +45,7 @@ export default async function RoomPage({ link, username, query }: RoomRequest) {
         redirect(withRoomQuery(canonicalPath, query));
     }
 
-    const title = room.title || "ルーム";
+    const title = room.title || "セット";
     const items = room.items ?? [];
     const availableAnswerModes = getAnswerModeOptions(
         items,
@@ -170,6 +170,7 @@ export default async function RoomPage({ link, username, query }: RoomRequest) {
                 itemCount={itemCount}
                 availableAnswerModes={availableAnswerModes}
                 isOwner={isOwner}
+                isSignedIn={result.isSignedIn}
             />
 
                 </div>

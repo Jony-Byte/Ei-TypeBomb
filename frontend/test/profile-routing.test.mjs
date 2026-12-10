@@ -8,10 +8,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { after, before, test } from "node:test";
-import { chromium, expect } from "@playwright/test";
+import { chromium, devices, expect } from "@playwright/test";
 import { exportJWK, exportPKCS8, generateKeyPair, SignJWT } from "jose";
 
 const owner = "10000000-0000-4000-8000-000000000001";
+const ownerSession = "10000000-0000-4000-8000-000000000004";
 const otherOwner = "10000000-0000-4000-8000-000000000002";
 const noProfileOwner = "10000000-0000-4000-8000-000000000003";
 const profiles = [
@@ -35,6 +36,8 @@ const room = (n, link, title, visibility = "public", user_id = owner) => ({
 const publicRoom = room(1, "study-room", "Public Study Room");
 const unlistedRoom = room(2, "link-only", "Unlisted Fixture", "unlisted");
 const privateRoom = room(3, "password-room", "Private Fixture", "private");
+privateRoom.has_password = true;
+privateRoom.auth_version = 1;
 const rooms = [
     publicRoom,
     unlistedRoom,
@@ -59,6 +62,8 @@ let ownerCookie;
 let otherCookie;
 let playCookie;
 let privatePlayCookie;
+let privateOwnerPlayCookie;
+let legacyPrivatePlayCookie;
 let unlistedPlayCookie;
 let authTokens;
 let beforeRoomPatch;
@@ -105,6 +110,19 @@ async function serveDatabase(request, response) {
     if (key === "fixture-service" && pathname === "/rest/v1/rpc/record_ei_typebomb_room_play") {
         return sendJson(response, null);
     }
+    if (key === "fixture-service" && pathname === "/rest/v1/rpc/read_room_access") {
+        let body = "";
+        for await (const chunk of request) body += chunk;
+        const { p_room_id } = JSON.parse(body);
+        const row = rooms.find(({ id }) => id === p_room_id);
+        return sendJson(response, row ? [{
+            visibility: row.visibility,
+            user_id: row.user_id,
+            has_password: row.has_password ?? false,
+            auth_version: row.auth_version ?? 1,
+            edit_version: row.edit_version,
+        }] : []);
+    }
     if (key === "fixture-service" && pathname === "/rest/v1/rpc/write_room") {
         let body = "";
         for await (const chunk of request) body += chunk;
@@ -115,7 +133,13 @@ async function serveDatabase(request, response) {
             return sendJson(response, { code: "23505", message: "Link already in use" }, 409);
         }
         await beforeRoomPatch?.(p_patch);
-        Object.assign(row, p_patch, { edit_version: row.edit_version + 1 });
+        if ((p_patch.visibility && p_patch.visibility !== row.visibility) ||
+            Object.hasOwn(p_patch, "password")) {
+            row.auth_version = (row.auth_version ?? 1) + 1;
+        }
+        if (Object.hasOwn(p_patch, "password")) row.has_password = !!p_patch.password;
+        const { password: _password, ...publicPatch } = p_patch;
+        Object.assign(row, publicPatch, { edit_version: row.edit_version + 1 });
         return sendJson(response, row);
     }
     if (pathname === "/rest/v1/ai_usage" && key === "fixture-service") {
@@ -187,7 +211,7 @@ async function copyTestApp() {
 before(async () => {
     const { publicKey, privateKey } = await generateKeyPair("ES256", { extractable: true });
     const keyId = "fixture-room-key";
-    const roomToken = (id) => new SignJWT({ id, role: "authenticated" })
+    const roomToken = (id, claims = {}) => new SignJWT({ ...claims, id, role: "authenticated" })
         .setProtectedHeader({ alg: "ES256", kid: keyId })
         .setIssuer("ei-typebomb")
         .setAudience("authenticated")
@@ -195,12 +219,18 @@ before(async () => {
         .setExpirationTime("1h")
         .sign(privateKey);
     playCookie = "jwt_token=" + await roomToken(publicRoom.id);
-    privatePlayCookie = "jwt_token=" + await roomToken(privateRoom.id);
+    legacyPrivatePlayCookie = "jwt_token=" + await roomToken(privateRoom.id);
+    privatePlayCookie = "jwt_token=" + await roomToken(privateRoom.id, {
+        room_access: "password", room_auth_version: 1,
+    });
+    privateOwnerPlayCookie = "jwt_token=" + await roomToken(privateRoom.id, {
+        room_owner_id: owner, room_owner_session_id: ownerSession, room_auth_version: 2,
+    });
     unlistedPlayCookie = "jwt_token=" + await roomToken(unlistedRoom.id);
 
     authTokens = new Map();
     async function sessionCookie(userId) {
-        const token = await new SignJWT({ role: "authenticated" })
+        const token = await new SignJWT({ role: "authenticated", session_id: userId === owner ? ownerSession : otherOwner })
             .setProtectedHeader({ alg: "HS256" })
             .setSubject(userId)
             .setAudience("authenticated")
@@ -376,6 +406,70 @@ test("rooms validate the owner and allow a slug that matches an existing subrout
     }
 });
 
+test("the sidebar opens a standalone feedback page", { timeout: 60_000 }, async () => {
+    const browser = await chromium.launch();
+    try {
+        const page = await browser.newPage({
+            viewport: { width: 320, height: 760 },
+            // PostHog filters events from the default HeadlessChrome user agent.
+            userAgent: devices["Desktop Chrome"].userAgent,
+        });
+        await page.route("**/ingest/**", (route) => route.fulfill({ json: {} }));
+        await page.goto(origin + "/latest");
+        await page.getByRole("navigation", { name: "ページナビゲーション" })
+            .getByRole("link", { name: "フィードバック" }).click();
+        await expect(page).toHaveURL(origin + "/feedback");
+        await expect(page.getByRole("heading", { name: "フィードバック" })).toBeVisible();
+        await expect(page.locator("[data-sidebar-navigation]")).toHaveCount(0);
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+
+        const feedback = page.getByRole("textbox", { name: "フィードバック" });
+        const submit = page.getByRole("button", { name: "送信", exact: true });
+        await expect(submit).toBeDisabled();
+        await feedback.fill("   ");
+        await expect(submit).toBeDisabled();
+        const draft = "  テスト用のフィードバック  ";
+        await feedback.fill(draft);
+        await submit.click();
+
+        const error = page.getByRole("alert").filter({ hasText: "フィードバックを送信できませんでした。" });
+        await expect(error).toBeVisible();
+        await expect(feedback).toHaveValue(draft);
+        await expect(submit).toBeEnabled();
+        await expect(page.getByRole("status")).toHaveCount(0);
+
+        if (production) {
+            // The SDK also checks client hints and the automation flag for bot detection.
+            await page.evaluate(() => {
+                Object.defineProperties(navigator, {
+                    userAgentData: { value: { brands: [{ brand: "Chromium" }] } },
+                    webdriver: { value: false },
+                });
+            });
+            await submit.click();
+            await expect(page.getByRole("status")).toHaveText(
+                "フィードバックありがとうございます。",
+            );
+            await expect(feedback).toHaveCount(0);
+            await page.getByRole("link", { name: "ホームに戻る" }).click();
+            await expect(page).toHaveURL(origin + "/");
+        } else {
+            await submit.click();
+            await expect(error).toBeVisible();
+            await expect(feedback).toHaveValue(draft);
+            await expect(page.getByRole("status")).toHaveCount(0);
+        }
+
+        await page.goto(origin + "/feedback");
+        await expect(feedback).toHaveValue("");
+        // The standalone feedback form no longer has a cancel button.
+        await page.getByRole("link", { name: /ETB/ }).click();
+        await expect(page).toHaveURL(origin + "/");
+    } finally {
+        await browser.close();
+    }
+});
+
 test("signed-in profile navigation, search, edit and bookmarks follow room ownership", { timeout: 90_000 }, async () => {
     const expectProfile = expect.configure({ timeout: 15_000 });
     const browser = await chromium.launch();
@@ -390,15 +484,14 @@ test("signed-in profile navigation, search, edit and bookmarks follow room owner
         await page.goto(origin + "/latest");
         const sidebar = page.locator("[data-sidebar-navigation]");
         await expectProfile(sidebar).toHaveCount(1);
-        const ownProfile = sidebar.getByRole("link", { name: "自分のルーム" });
+        const ownProfile = sidebar.getByRole("link", { name: "プロフィール" });
         await expectProfile(ownProfile).toHaveAttribute("href", "/@test_user.name");
         await expectProfile(sidebar.locator('a[href="/saved"]')).toBeVisible();
         const original = await sidebar.elementHandle();
         if (!original) throw new Error("Missing sidebar");
-        const offset = await sidebar.evaluate((element) => {
-            element.scrollLeft = element.scrollWidth - element.clientWidth;
-            return element.scrollLeft;
-        });
+        // Keep both navigation targets in view so clicking them does not scroll the sidebar.
+        await ownProfile.evaluate((element) => element.scrollIntoView({ block: "nearest", inline: "start" }));
+        const offset = await sidebar.evaluate((element) => element.scrollLeft);
         expectProfile(offset).toBeGreaterThan(0);
         const expectSameSidebar = async () => {
             expectProfile(await original.evaluate(element =>
@@ -424,10 +517,10 @@ test("signed-in profile navigation, search, edit and bookmarks follow room owner
         await page.getByRole("link", { name: "戻る", exact: true }).click();
         await expectProfile(page).toHaveURL(origin + "/@test_user.name");
         await expectSameSidebar();
-        const search = page.getByRole("textbox", { name: "ルームを検索" });
+        const search = page.getByRole("textbox", { name: "セットを検索" });
         await expectProfile(page.getByText("Unlisted Fixture", { exact: true })).toBeVisible();
         const privateCard = page.locator(`[data-room-list-card="${privateRoom.id}"]`);
-        await expectProfile(privateCard.getByRole("link", { name: "ルームを編集" })).toBeVisible();
+        await expectProfile(privateCard.getByRole("link", { name: "セットを編集" })).toBeVisible();
         await search.fill("Private");
         await expectProfile(page.locator("[data-room-list-card]")).toHaveCount(1);
         const save = privateCard.getByRole("button", { name: "保存", exact: true });
@@ -442,7 +535,7 @@ test("signed-in profile navigation, search, edit and bookmarks follow room owner
         await search.fill("Other User");
         const otherCard = page.locator(`[data-room-list-card="${rooms[5].id}"]`);
         await expectProfile(otherCard).toBeVisible();
-        await expectProfile(otherCard.getByRole("link", { name: "ルームを編集" })).toHaveCount(0);
+        await expectProfile(otherCard.getByRole("link", { name: "セットを編集" })).toHaveCount(0);
         await otherCard.getByRole("button", { name: "保存", exact: true }).click();
         await expectProfile.poll(() => bookmarks.get(owner)?.has(rooms[5].id)).toBe(true);
         await expectProfile(otherCard.getByRole("button", { name: "保存を解除" })).toBeVisible();
@@ -568,7 +661,7 @@ test("the author link morphs into the profile beside the live sidebar and return
         await get(profile, ownerCookie);
         await page.goto(origin + "/");
         const sidebar = page.getByRole("navigation", { name: "ページナビゲーション" });
-        const mine = sidebar.getByRole("link", { name: "自分のルーム" });
+        const mine = sidebar.getByRole("link", { name: "プロフィール" });
         await expect(mine).toHaveAttribute("href", profile);
         await page.locator(`.room-card-link[href="${roomPath}"]`).click();
         await expect(page).toHaveURL(origin + roomPath, { timeout: 15_000 });
@@ -698,6 +791,65 @@ test("a private legacy URL shows the existing gate before revealing a canonical 
     assert.equal((await get("/password-room?key=1", privatePlayCookie)).location, "/@test_user.name/password-room?key=1");
     assert.match((await get("/@test_user.name/password-room", privatePlayCookie)).body, /Private Fixture/);
     assert.match((await get("/@test_user.name/link-only")).body, /Unlisted Fixture/);
+});
+
+test("the owner can remove a private password and old grants no longer open the room", { timeout: 90_000 }, async () => {
+    const path = "/@test_user.name/password-room";
+    const browser = await chromium.launch();
+    const original = { ...privateRoom };
+    try {
+        const page = await browser.newPage();
+        const [name, value] = ownerCookie.split("=");
+        await page.context().addCookies([{ name, value, url: origin }]);
+        await page.goto(origin + path + "/edit");
+        await page.getByRole("button", { name: "公開設定", exact: true }).first().click();
+        const dialog = page.getByRole("dialog", { name: "公開設定" });
+        const toggle = dialog.getByRole("button", { name: "パスワードを設定", exact: true });
+        const password = dialog.getByLabel("パスワード", { exact: true });
+        const confirmation = dialog.getByLabel("パスワードの確認", { exact: true });
+        await expect(toggle).toHaveAttribute("aria-pressed", "true");
+        await expect(password).toBeEnabled();
+        for (const visibility of ["公開", "限定公開"]) {
+            await dialog.getByRole("button", { name: visibility, exact: true }).click();
+            await expect(toggle).toBeDisabled();
+            await expect(password).toBeDisabled();
+            await expect(confirmation).toBeDisabled();
+        }
+        await dialog.getByRole("button", { name: "非公開", exact: true }).click();
+        await expect(toggle).toBeEnabled();
+        await toggle.click();
+        await expect(toggle).toHaveAttribute("aria-pressed", "false");
+        await expect(password).toBeDisabled();
+        await expect(confirmation).toBeDisabled();
+        await dialog.getByRole("button", { name: "完了", exact: true }).click();
+        await expect.poll(() => privateRoom.has_password).toBe(false);
+        assert.equal(privateRoom.visibility, "private");
+
+        for (const cookie of [undefined, otherCookie, privatePlayCookie, legacyPrivatePlayCookie, privateOwnerPlayCookie]) {
+            for (const alias of [path, "/password-room", "/" + privateRoom.id]) {
+                const denied = await get(alias, cookie);
+                assert.equal(denied.status, 404);
+                assert.doesNotMatch(denied.body, /Private Fixture|data-room-password-gate/);
+            }
+            assert.equal((await get(path + "/offline", cookie)).location, path);
+            assert.equal((await get(path + "/online", cookie)).location, path);
+        }
+        const detail = await get(path, ownerCookie);
+        assert.equal(detail.status, 200);
+        assert.match(detail.body, /Private Fixture/);
+        assert.doesNotMatch(detail.body, /data-room-password-gate/);
+        await page.goto(origin + path);
+        await page.getByRole("main").getByRole("button", { name: "オフライン", exact: true }).click();
+        const playDialog = page.getByRole("dialog", { name: "出題形式" });
+        await expect(playDialog.locator('input[type="password"]')).toHaveCount(0);
+        await playDialog.getByRole("button", { name: "続ける", exact: true }).click();
+        await expect(page).toHaveURL(new RegExp(path + "/offline"));
+        assert.equal((await get(path + "/offline", ownerCookie + "; " + privateOwnerPlayCookie)).status, 200);
+        assert.equal((await get(path + "/online", ownerCookie + "; " + privateOwnerPlayCookie)).status, 200);
+    } finally {
+        Object.assign(privateRoom, original);
+        await browser.close();
+    }
 });
 
 test("edit and play subroutes enforce their existing authorization and preserve queries", async () => {
@@ -1004,7 +1156,7 @@ test("room search falls back to keywords and logs its diagnostics to the console
         ];
         await page.route("**/api/room-search", (route) => replies.shift()(route));
         await page.goto(origin + "/latest");
-        const search = page.getByRole("textbox", { name: "ルームを検索" });
+        const search = page.getByRole("textbox", { name: "セットを検索" });
         const cards = page.locator("[data-room-list-card]");
         const submit = async (query) => {
             await search.fill(query);
@@ -1120,7 +1272,7 @@ test("profile edits persist for the owner and a username change replaces the URL
         const displayName = page.getByRole("textbox", { name: "表示名" });
         const bio = page.getByRole("textbox", { name: "自己紹介" });
         const apply = page.getByRole("button", { name: "変更を適応" });
-        const ownProfile = page.getByRole("link", { name: "自分のルーム" });
+        const ownProfile = page.getByRole("link", { name: "プロフィール" });
 
         await expect(username).toHaveValue("test_user.name");
         await expect(apply).toBeHidden();

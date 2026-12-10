@@ -98,7 +98,6 @@ export default function RoomCard({
             data-room-list-card={room.id}
             className="room-card relative h-full w-full rounded-lg"
             onClickCapture={(event) => {
-                // Remember only normal navigation, not independent copy/save actions.
                 if (
                     event.button !== 0 ||
                     event.metaKey ||
@@ -194,14 +193,14 @@ export default function RoomCard({
                     </div>
                 </div>
 
-                <div className="mt-auto flex flex-wrap items-center justify-end *:pointer-events-auto">
+                <div className="mt-auto button-group items-center justify-end *:pointer-events-auto">
                     <Button
                         href={roomPath}
                         navigation="push"
                         navigationTransition="morph"
                         navigationMorphSource={surfaceRef}
                         prefetch={room.visibility === "public" && eagerPrefetch}
-                        aria-label="ルームを開く"
+                        aria-label="セットを開く"
                         iconName="play"
                         variant="text"
                         padding="middle"
@@ -212,7 +211,7 @@ export default function RoomCard({
                             navigation="push"
                             navigationScope="root"
                             prefetch={false}
-                            aria-label="ルームを編集"
+                            aria-label="セットを編集"
                             iconName="pen"
                             variant="text"
                             padding="middle"
@@ -220,7 +219,7 @@ export default function RoomCard({
                     )}
                     <Button
                         onClick={copyRoomLink}
-                        aria-label="ルームのリンクをコピー"
+                        aria-label="セットのリンクをコピー"
                         iconName={copied ? "check" : "link"}
                         variant="text"
                         padding="middle"

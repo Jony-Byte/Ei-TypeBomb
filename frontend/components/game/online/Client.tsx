@@ -1,6 +1,7 @@
 "use client";
 
 import { answerModeFromFormat, getRecognitionChoiceCount, getTypingAnswer, toLearningAnswerMode } from "@/lib/answer-mode";
+import { isValidDisplayName } from "../../../../backend/shared/displayName";
 import {
     getOnlineStudyFormat,
     onlineChoiceOptions,
@@ -67,6 +68,7 @@ type Props = {
     clusterServers: string[];
     roomId: string;
     visibility: RoomVisibility;
+    accountDisplayName?: string | null;
 };
 type OnlineRoom = Room & { gameId?: string; isStart: boolean; users: User[] };
 
@@ -80,7 +82,7 @@ const MAX_CURRENT_INPUT_LENGTH = 4096;
 const ONLINE_HINT_DELAYS_MS = [1_000, 1_500, 2_000, 2_500];
 
 export default function Clinet({
-    clusterServers, roomId: analyticsRoomId, visibility,
+    clusterServers, roomId: analyticsRoomId, visibility, accountDisplayName = null,
 }: Props) {
     const { bombRef, explode, resetExplosion, explosionLayer } =
         useBombExplosion();
@@ -106,7 +108,7 @@ export default function Clinet({
     const [users, setUsers] = useState<User[]>([]);
     const [currentItem, setCurrentItem] = useState<Item | null>(null);
     const [currentTurn, setCurrentTurn] = useState<number>(0);
-    const [displayName] = useState(() => {
+    const [guestDisplayName] = useState(() => {
         if (typeof window === "undefined") return "";
         try {
             return localStorage.getItem("display-name") ?? "";
@@ -114,6 +116,9 @@ export default function Clinet({
             return "";
         }
     });
+    const displayName = isValidDisplayName(accountDisplayName) && accountDisplayName
+        ? accountDisplayName
+        : isValidDisplayName(guestDisplayName) ? guestDisplayName : "";
     const [bombStatus, setBombStatus] = useState<number | null>(0);
 
     const socketRef = useRef<ReturnType<typeof io> | null>(null);
@@ -764,7 +769,7 @@ export default function Clinet({
                 showNotice({
                     iconName: "globeOff",
                     title: "接続が切れました",
-                    description: "プレイヤーがルームから退出しました。",
+                    description: "プレイヤーが退出しました。",
                 });
                 connectionLog("CONNECTION", "Player exited the room", {
                     reason: "player_left",

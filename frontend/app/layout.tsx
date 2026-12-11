@@ -16,6 +16,7 @@ import {
 import { PostHogProvider } from "./providers";
 import PopUp from "./PopUp";
 import RouteEventTracker from "@/components/analytics/RouteEventTracker";
+import AnnouncementBar from "@/components/game/AnnouncementBar";
 
 const lineSeedJp = LINE_Seed_JP({
     subsets: ["latin"],
@@ -99,6 +100,7 @@ export default function RootLayout({
             <body
                 className={`${lineSeedJp.variable} ${jetbrainsMono.variable} ${notoSerif.variable} ${notoSerifJp.variable} min-h-full flex flex-col`}
             >
+                <AnnouncementBar />
                 <PostHogProvider>
                     <UserSettingsProvider>
                         <Suspense fallback={null}>

@@ -40,8 +40,6 @@ export default function Picker({
 
         const syncLayout = () => {
             const rect = element.getBoundingClientRect();
-            if (triggerRef.current)
-                triggerRef.current.style.width = `${rect.width}px`;
             const menu = menuRef.current;
             const dock = dockRef.current;
             if (!menu || !dock) return;
@@ -106,7 +104,8 @@ export default function Picker({
         wasOpen.current = true;
         const menu = menuRef.current;
         (
-            menu?.querySelector<HTMLButtonElement>("[role=menuitem]") ?? menu
+            menu?.querySelector<HTMLButtonElement>("[role=menuitemradio]") ??
+            menu
         )?.focus();
         const onKeyDown = (event: KeyboardEvent) => {
             if (matchesShortcut(event, "Enter", true)) {
@@ -120,8 +119,9 @@ export default function Picker({
             )
                 return;
             const buttons = Array.from(
-                menu?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ??
-                    [],
+                menu?.querySelectorAll<HTMLButtonElement>(
+                    "[role=menuitemradio]",
+                ) ?? [],
             );
             event.preventDefault();
             if (!buttons.length) return;
@@ -162,7 +162,8 @@ export default function Picker({
 
     const label = items[selection] ?? name;
     const triggerLabel = labelPrefix ? `${labelPrefix}: ${label}` : label;
-    const showIcon = !itemIcons.every((item) => item === null || item === "");
+    const showCheck = items.some((_, index) => index === selection);
+    const showIcon = items.some((_, index) => Boolean(itemIcons[index]));
 
     return (
         <div
@@ -199,7 +200,7 @@ export default function Picker({
             />
             <div
                 ref={dockRef}
-                className="pointer-events-none absolute left-1/2 top-1/2 flex h-0 w-0 items-center justify-center motion-reduce:transition-none!"
+                className="pointer-events-none absolute left-0 top-1/2 flex h-0 w-full items-center justify-center [container-type:inline-size] motion-reduce:transition-none!"
                 style={{
                     zIndex: 4,
                     transition:
@@ -212,7 +213,7 @@ export default function Picker({
                         if (!open) setRaised(false);
                     }}
                     first={
-                        <div ref={triggerRef} className="w-full">
+                        <div ref={triggerRef} className="w-[100cqw]">
                             <Button
                                 iconName="chevronsUpDown"
                                 className="w-full"
@@ -248,7 +249,8 @@ export default function Picker({
                                 >
                                     <button
                                         type="button"
-                                        role="menuitem"
+                                        role="menuitemradio"
+                                        aria-checked={index === selection}
                                         tabIndex={-1}
                                         onClick={() => {
                                             setOpen(false);
@@ -256,8 +258,21 @@ export default function Picker({
                                         }}
                                         className="ease-etb duration-(--duration-etb) active:scale-95 text-left font-bold cursor-pointer flex w-full min-w-0 gap-2 py-2 px-3"
                                     >
+                                        {showCheck && (
+                                            <span
+                                                aria-hidden="true"
+                                                className="w-6 h-6 shrink-0"
+                                            >
+                                                {index === selection && (
+                                                    <Icon name="check" />
+                                                )}
+                                            </span>
+                                        )}
                                         {showIcon && (
-                                            <div className="w-6 h-6 shrink-0">
+                                            <div
+                                                aria-hidden="true"
+                                                className="w-6 h-6 shrink-0"
+                                            >
                                                 {itemIcons[index] && (
                                                     <Icon
                                                         name={itemIcons[index]}

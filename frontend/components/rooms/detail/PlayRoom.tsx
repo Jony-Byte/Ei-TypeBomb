@@ -28,10 +28,7 @@ import type { RoomVisibility } from "@/type";
 import { getRoomPath, withRoomQuery, type RoomAddress } from "@/lib/room/urls";
 
 type PlayMode = "online" | "offline";
-const offlineMenuItems: Record<
-    OfflineAnswerMode,
-    Pick<MenuItem, "label" | "icon">
-> = {
+const offlineMenuItems: Record<OfflineAnswerMode, Pick<MenuItem, "label" | "icon">> = {
     input: { label: "タイピング", icon: "keyboard" },
     selection: { label: "選択問題", icon: "menu" },
     card: { label: "カード", icon: "playingCardsFan" },
@@ -229,10 +226,7 @@ export default function PlayRoom({
             if (needsDisplayName) {
                 try {
                     setDisplayName(
-                        (localStorage.getItem("display-name") ?? "").slice(
-                            0,
-                            50,
-                        ),
+                        (localStorage.getItem("display-name") ?? "").slice(0, 50),
                     );
                 } catch {
                     // The dialog remains usable when browser storage is unavailable.
@@ -242,20 +236,11 @@ export default function PlayRoom({
         };
         const button = (
             <Button
-                onClick={
-                    chooseAnswerMode
-                        ? undefined
-                        : () => selectMode(defaultAnswerMode)
-                }
+                onClick={chooseAnswerMode ? undefined : () => selectMode(defaultAnswerMode)}
                 className="w-full"
                 variant="primary"
                 iconName={isOnline ? "users" : "user"}
-                disabled={
-                    roomLoading ||
-                    itemCount === 0 ||
-                    joining !== null ||
-                    turnstile
-                }
+                disabled={roomLoading || itemCount === 0 || joining !== null || turnstile}
                 loading={joining === mode && !isActive}
             >
                 {isOnline ? "オンライン" : "オフライン"}
@@ -273,9 +258,7 @@ export default function PlayRoom({
                     }))}
                 />
             </div>
-        ) : (
-            button
-        );
+        ) : button;
 
         if (!needsDialog) return trigger;
         return (
@@ -302,7 +285,6 @@ export default function PlayRoom({
                             setDisplayName(event.target.value.slice(0, 50))
                         }
                         label="表示名"
-                        font="mono"
                         autoComplete="nickname"
                         disabled={joining !== null}
                     />
@@ -333,7 +315,8 @@ export default function PlayRoom({
                     disabled={
                         joining !== null ||
                         turnstile ||
-                        (needsDisplayName && !validDisplayName(displayName)) ||
+                        (needsDisplayName &&
+                            !validDisplayName(displayName)) ||
                         (showPasswordField &&
                             !alreadyAuthorized &&
                             !roomPassword)

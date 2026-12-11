@@ -31,25 +31,19 @@ const keywordSearch = load("lib/room/keyword-search.ts", {}, { Intl });
 const examSearch = load("lib/room/exam-search.ts", { "./keyword-search": keywordSearch });
 const listSearch = load("lib/room/list-search.ts", { "./exam-search": examSearch });
 const listView = load("lib/room/list-view.ts", {});
-const mcpTagSearch = load("lib/room/mcp-tag-search.ts", {});
-const searchLimits = load("lib/room/search-limits.ts", {});
-const tagMaster = [{ category: "subject", tags: ["english", "math"], question_template: "Is it {{tag}}?", weight: 1 }];
 
 function editor({ user = "owner", owner = "owner", version = 3, busy = false,
     race = false, lookupError = false, profile = { username: "owner.profile" },
-    visibility = "private", hasPassword = false,
     collections = { publicRooms: [], myRooms: [], savedRoomIds: [], savedRooms: [] },
-    searchResult = { ids: [] }, masterUnavailable = false,
-    learningUnavailable = false, learningHidden = false, learningLimited = false, learningRowLimited = false } = {}) {
-    const calls = [], writes = [], telemetry = [], searches = [], learningReads = [];
-    let masterReads = 0, masterFailed = masterUnavailable;
+    searchResult = { ids: [] } } = {}) {
+    const calls = [], writes = [], telemetry = [], searches = [];
     const snapshots = new Map();
     let filters = {}, writing = false;
     const db = {
         async rpc(name, args) {
             if (name === "room_has_password") {
                 assert.equal(args.p_room_id, "room");
-                return { data: hasPassword };
+                return { data: false };
             }
             assert.equal(name, "write_room");
             assert.equal(args.p_user_id, "owner");
@@ -60,7 +54,6 @@ function editor({ user = "owner", owner = "owner", version = 3, busy = false,
             return { data: race ? null : {
                 id: "room", edit_version: 4, link: args.p_patch.link ?? "custom-room",
                 disabled_formats: args.p_patch.disabled_formats ?? ["typing"],
-                has_password: "password" in args.p_patch ? typeof args.p_patch.password === "string" : hasPassword,
             } };
         },
         from(table) {
@@ -83,7 +76,7 @@ function editor({ user = "owner", owner = "owner", version = 3, busy = false,
                     return { data: race ? null : { id: "room", edit_version: 4 } };
                 }
                 return { data: (filters.id === "room" || filters.link === "custom-room") && filters.user_id === owner
-                    ? { id: "room", link: "custom-room", items: [], edit_version: version, visibility, disabled_formats: ["typing"] } : null,
+                    ? { id: "room", link: "custom-room", items: [], edit_version: version, disabled_formats: ["typing"] } : null,
                     error: lookupError ? Error("database unavailable") : null };
             },
         };
@@ -122,8 +115,6 @@ function editor({ user = "owner", owner = "owner", version = 3, busy = false,
         }) },
         "../auth/validator": validators,
     });
-    class McpLearningRateLimitError extends Error {}
-    class McpLearningRowLimitError extends Error {}
     const route = load("app/(api)/api/mcp/route.ts", {
         "../../../../../backend/shared/room": roomColumns,
         "../../../../../backend/shared/study-formats": studyFormats,
@@ -180,38 +171,15 @@ function editor({ user = "owner", owner = "owner", version = 3, busy = false,
                 .map(room => [room.id, room]));
             return ids.flatMap(key => rooms.has(key) ? [rooms.get(key)] : []);
         } },
-        "@/lib/mcp/learning-status-server": {
-            McpLearningRateLimitError, McpLearningRowLimitError,
-            loadMcpLearningStatuses: async (id, ids, view, snapshot) => {
-                assert.equal(id, user);
-                learningReads.push({ id, ids: Array.from(ids), view,
-                    ...(snapshot ? { snapshot: JSON.parse(JSON.stringify(snapshot)) } : {}) });
-                if (learningLimited) throw new McpLearningRateLimitError();
-                if (learningRowLimited) throw new McpLearningRowLimitError();
-                if (learningUnavailable) throw Error("memory unavailable");
-                return new Map(learningHidden ? [] : ids.map(roomId => [roomId, {
-                    total_items: snapshot ? snapshot.items.length : 2,
-                    learned_items: snapshot ? 0 : 1, average_retention: snapshot ? null : 0.5,
-                }]));
-            },
-        },
-        "@/lib/room/search-limits": searchLimits,
-        "@/lib/room/mcp-tag-search": mcpTagSearch,
-        "@/lib/room/mcp-tag-search-server": {
-            loadMcpTagMaster: async () => {
-                masterReads++;
-                if (masterFailed) throw Error("tag master unavailable");
-                return tagMaster;
-            },
-            rankMcpPublicTags: async (userId, query, tags) => {
-                searches.push({ query, userId, tags: JSON.parse(JSON.stringify(tags)) });
-                return searchResult;
+        "@/lib/room/search-server": {
+            MAX_ROOM_SEARCH_BODY_BYTES: 1024,
+            searchPublicRooms: async (query, identity) => {
+                searches.push({ query, userId: identity.userId, ipHash: identity.ipHash });
+                return { ok: true, json: async () => searchResult };
             },
         },
     }, { TextEncoder, Buffer, performance, URL, process: { env: { NEXT_PUBLIC_POSTHOG_KEY: "test" } }, crypto: require("node:crypto") });
-    return { update: action.updateRoomFromId, calls, writes, telemetry, searches, learningReads,
-        masterReads: () => masterReads,
-        failTagMaster: () => { masterFailed = true; },
+    return { update: action.updateRoomFromId, calls, writes, telemetry, searches,
         requestMcp: method => route[method](new Request("https://ei-typebomb.com/api/mcp", { method })),
         listTools: () => route.POST({
             headers: new Map([["content-type", "application/json"]]),
@@ -273,108 +241,6 @@ test("busy admission never clears or writes a password", async () => {
     const h = editor({ busy: true });
     assert.equal((await h.update({ id: "room", password: "password123" }, 3)).status, "error");
     assert.equal(h.writes.length, 0);
-});
-
-
-test("MCP create_set accepts optional private passwords and returns only password status", async () => {
-    for (const [args, expected] of [
-        [{ visibility: "private" }, undefined],
-        [{ visibility: "private", password: null }, null],
-        [{ visibility: "private", password: "password123" }, "argon2-hash"],
-        [{ visibility: "public", password: "x" }, null],
-        [{ visibility: "unlisted", password: "password123" }, null],
-    ]) {
-        const h = editor();
-        const response = await h.mcp(args, "create_set");
-        assert.equal(response.result.isError, undefined);
-        assert.equal(h.writes[0].password, expected);
-        assert.equal(h.calls.includes("hash"), expected === "argon2-hash");
-        const set = response.result.structuredContent.set;
-        assert.equal(set.has_password, expected === "argon2-hash");
-        assert.ok(!("password" in set));
-    }
-});
-
-test("MCP update_set preserves, clears or sets a private password and clears on visibility change", async () => {
-    for (const [args, expected, previousVisibility] of [
-        [{ visibility: "private" }, undefined, "private"],
-        [{ password: null }, null, "private"],
-        [{ password: "password123" }, "argon2-hash", "private"],
-        [{ visibility: "private", password: null }, null, "public"],
-        [{ visibility: "public" }, null, "private"],
-        [{ visibility: "unlisted", password: "x" }, null, "private"],
-        [{ password: "password123" }, null, "public"],
-    ]) {
-        const h = editor({ visibility: previousVisibility, hasPassword: previousVisibility === "private" });
-        const response = await h.mcp({ set_id: "room", ...args });
-        assert.equal(response.result.isError, undefined);
-        if (expected === undefined) assert.ok(!("password" in h.writes[0]));
-        else assert.equal(h.writes[0].password, expected);
-        assert.equal(h.calls.includes("hash"), expected === "argon2-hash");
-        assert.equal(response.result.structuredContent.set.has_password, expected === undefined || expected === "argon2-hash");
-        if (previousVisibility === "public" && args.visibility === "private")
-            assert.ok(h.calls.some(call => call.startsWith("block-room:room,")));
-    }
-    for (const name of ["create_set", "update_set"]) {
-        for (const password of ["", "short", "x".repeat(65), 123]) {
-            const h = editor();
-            const response = await h.mcp({ set_id: "room", visibility: "private", password }, name);
-            assert.equal(response.result.isError, true);
-            assert.equal(h.writes.length, 0);
-            assert.ok(!h.calls.includes("hash"));
-        }
-    }
-});
-
-test("MCP password schema is nullable and stale managed descriptions cannot override the contract", async () => {
-    const response = await editor().listTools();
-    const tools = response.result.tools;
-    for (const name of ["create_set", "update_set"]) {
-        const schema = tools.find(tool => tool.name === name).inputSchema;
-        assert.deepEqual(Array.from(schema.properties.password.type), ["string", "null"]);
-        assert.equal(schema.properties.password.minLength, 8);
-        assert.equal(schema.properties.password.maxLength, 64);
-        assert.ok(!schema.required?.includes("password"));
-    }
-    const { getMcpPresentation } = load("lib/mcp/descriptions.ts", {
-        "server-only": {},
-        "@/lib/posthog-prompt-options": { promptVersionOptions: {} },
-        "@posthog/ai": { Prompts: class {
-            async get() {
-                return { prompt: JSON.stringify({
-                    tools: {
-                        create_room: { description: "Stale mandatory password", properties: { password: "Required", title: "Managed title" } },
-                        update_set: { description: "Stale mandatory password", properties: { password: "Required" } },
-                    },
-                    roomProperties: { visibility: "Private requires a password" },
-                }) };
-            }
-        } },
-        "posthog-node": { PostHog: class {} },
-    }, { process: { env: { NEXT_PUBLIC_POSTHOG_KEY: "test", POSTHOG_PERSONAL_API_KEY: "test" } } });
-    const presentation = await getMcpPresentation(tools, "fallback");
-    for (const name of ["create_set", "update_set"]) {
-        const original = tools.find(tool => tool.name === name);
-        const rendered = presentation.tools.find(tool => tool.name === name);
-        assert.equal(rendered.description, original.description);
-        for (const key of ["visibility", "password"])
-            assert.equal(rendered.inputSchema.properties[key].description, original.inputSchema.properties[key].description);
-    }
-    assert.equal(presentation.tools.find(tool => tool.name === "create_set").inputSchema.properties.title.description, "Managed title");
-});
-
-test("MCP private set reads require ownership, not a password", async () => {
-    for (const hasPassword of [false, true]) {
-        const h = editor({ hasPassword });
-        const response = await h.mcp({ set_identifier: "custom-room" }, "get_set");
-        assert.equal(response.result.isError, undefined);
-        assert.equal(response.result.structuredContent.set.has_password, hasPassword);
-        assert.ok(!("password" in response.result.structuredContent.set));
-        const other = editor({ owner: "another", hasPassword });
-        assert.equal((await other.mcp({ set_identifier: "custom-room" }, "get_set")).result.isError, true);
-        assert.equal((await other.mcp({ set_id: "room", password: null })).result.isError, true);
-        assert.equal(other.writes.length, 0);
-    }
 });
 
 test("MCP checks authentication before returning method restrictions", async () => {
@@ -630,7 +496,7 @@ test("MCP refuses to create a room without a profile before hashing or writing",
 });
 
 
-test("MCP tag search forwards only the authenticated identity and binds pagination to weights", async () => {
+test("MCP list search forwards only the authenticated identity to the shared AI search", async () => {
     const publicRooms = [
         { id: "one", title: "English vocabulary", visibility: "public" },
         { id: "two", title: "English grammar", visibility: "public" },
@@ -638,25 +504,22 @@ test("MCP tag search forwards only the authenticated identity and binds paginati
     ];
     const collections = { publicRooms, myRooms: [], savedRoomIds: [], savedRooms: [] };
     const h = editor({ collections, searchResult: { ids: ["hidden", "two", "one"] } });
-    const result = (await h.mcp({ view: "recommended", query: " English ", tags: { "subject/english": 0.1 }, limit: 1,
+    const result = (await h.mcp({ view: "recommended", query: " English ", limit: 1,
         userId: "forged" }, "list_sets")).result;
     assert.equal(result.isError, undefined);
-    assert.deepEqual(h.searches, [{ query: "English", userId: "owner", tags: { subject: { english: 0.1 } } }]);
+    assert.deepEqual(h.searches, [{ query: "English", userId: "owner", ipHash: null }]);
     assert.equal(result.structuredContent.total, 2);
     assert.equal(result.structuredContent.next_offset, 1);
     assert.equal(result.structuredContent.sets[0].id, "two");
     const token = result.structuredContent.search_token;
     assert.ok(token);
-    h.failTagMaster();
-    const second = (await h.mcp({ view: "recommended", query: "English", tags: { "subject/english": 0.1 }, limit: 1, offset: 1, search_token: token }, "list_sets")).result;
+    const second = (await h.mcp({ view: "recommended", query: "English", limit: 1, offset: 1, search_token: token }, "list_sets")).result;
     assert.equal(second.structuredContent.sets[0].id, "one");
-    assert.equal(h.masterReads(), 1);
     assert.equal(h.searches.length, 1);
-    assert.equal((await h.mcp({ view: "recommended", query: "other", tags: { "subject/english": 0.1 }, offset: 1, search_token: token }, "list_sets")).result.isError, true);
-    assert.equal((await h.mcp({ view: "recommended", query: "English", tags: { "subject/english": 0.1 }, offset: 1 }, "list_sets")).result.isError, true);
-    assert.equal((await h.mcp({ view: "recommended", query: "English", tags: { "subject/english": 0.2 }, offset: 1, search_token: token }, "list_sets")).result.isError, true);
+    assert.equal((await h.mcp({ view: "recommended", query: "other", offset: 1, search_token: token }, "list_sets")).result.isError, true);
+    assert.equal((await h.mcp({ view: "recommended", query: "English", offset: 1 }, "list_sets")).result.isError, true);
     publicRooms[0].visibility = "private";
-    const removed = (await h.mcp({ view: "recommended", query: "English", tags: { "subject/english": 0.1 }, limit: 1, offset: 1, search_token: token }, "list_sets")).result;
+    const removed = (await h.mcp({ view: "recommended", query: "English", limit: 1, offset: 1, search_token: token }, "list_sets")).result;
     assert.equal(removed.structuredContent.sets.length, 0);
     assert.equal(h.searches.length, 1);
 
@@ -665,18 +528,12 @@ test("MCP tag search forwards only the authenticated identity and binds paginati
     assert.equal(guest.searches.length, 0);
 });
 
-test("MCP list search validates tags and queries and skips tag ranking for keyword-only views", async () => {
+test("MCP list search validates queries and skips AI for blank and keyword-only views", async () => {
     const room = { id: "mine", title: "English vocabulary", visibility: "private", userId: "owner" };
     const h = editor({ collections: { publicRooms: [], myRooms: [room], savedRoomIds: [], savedRooms: [] } });
     const schema = (await h.listTools()).result.tools.find(tool => tool.name === "list_sets").inputSchema;
     assert.equal(schema.properties.query.type, "string");
     assert.ok(!schema.required?.includes("query"));
-    assert.equal(schema.properties.tags.additionalProperties, false);
-    assert.equal(schema.properties.tags.properties["subject/english"].description, "Is it english?");
-    for (const tags of [null, [], { "subject/unknown": 0 }, { "subject/english": 0.15 }, { "subject/english": 2 }]) {
-        assert.equal((await h.mcp({ view: "recommended", tags }, "list_sets")).result.isError, true);
-    }
-    assert.equal((await h.mcp({ view: "mine", tags: { "subject/english": 1 } }, "list_sets")).result.isError, true);
     for (const query of [123, "x".repeat(1024)]) {
         assert.equal((await h.mcp({ view: "recommended", query }, "list_sets")).result.isError, true);
     }
@@ -686,180 +543,4 @@ test("MCP list search validates tags and queries and skips tag ranking for keywo
         assert.equal(result.structuredContent.sets[0].id, "mine");
     }
     assert.equal(h.searches.length, 0);
-});
-
-test("MCP public keyword and all-zero tag searches never invoke tag ranking", async () => {
-    const publicRooms = [
-        { id: "one", title: "English vocabulary", visibility: "public" },
-        { id: "two", title: "Mathematics", visibility: "public" },
-    ];
-    const h = editor({ collections: { publicRooms, myRooms: [], savedRoomIds: [], savedRooms: [] } });
-    const result = (await h.mcp({ view: "recommended", query: "English" }, "list_sets")).result;
-    assert.equal(result.structuredContent.total, 1);
-    assert.equal(result.structuredContent.sets[0].id, "one");
-    const zero = (await h.mcp({ view: "recommended", tags: { "subject/english": 0 } }, "list_sets")).result;
-    assert.equal(zero.structuredContent.total, 2);
-    assert.equal(h.searches.length, 0);
-});
-
-test("MCP tag-only searches preserve ranking and report quota errors", async () => {
-    const publicRooms = [{ id: "one", title: "English", visibility: "public" }];
-    const collections = { publicRooms, myRooms: [], savedRoomIds: [], savedRooms: [] };
-    const args = { view: "recommended", tags: { "subject/english": 1 } };
-    const h = editor({ collections, searchResult: { ids: ["one"] } });
-    const result = (await h.mcp(args, "list_sets")).result;
-    assert.equal(result.structuredContent.sets[0].id, "one");
-    const limited = editor({ collections, searchResult: { retryAfter: 5 } });
-    assert.equal((await limited.mcp(args, "list_sets")).result.isError, true);
-    assert.equal(limited.telemetry[0].properties.$etb_error_code, "SEARCH_RATE_LIMIT");
-});
-
-test("MCP empty tags and keyword search remain available without the tag master", async () => {
-    const publicRooms = [{ id: "one", title: "English", visibility: "public" }];
-    const h = editor({ masterUnavailable: true, collections: { publicRooms, myRooms: [], savedRoomIds: [], savedRooms: [] } });
-    const result = (await h.mcp({ view: "recommended", query: "English", tags: {} }, "list_sets")).result;
-    assert.equal(result.structuredContent.sets[0].id, "one");
-    assert.equal(h.masterReads(), 0);
-    assert.equal(h.searches.length, 0);
-});
-
-test("MCP learning status is opt-in and bound to the authenticated user and returned page", async () => {
-    const collections = { publicRooms: [
-        { id: "one", title: "English", visibility: "public" },
-        { id: "two", title: "Math", visibility: "public" },
-    ], myRooms: [], savedRoomIds: [], savedRooms: [] };
-    const h = editor({ collections });
-    const schema = (await h.listTools()).result.tools;
-    for (const name of ["list_sets", "get_set"]) {
-        const property = schema.find(tool => tool.name === name).inputSchema.properties.include_learning_status;
-        assert.equal(property.type, "boolean");
-        assert.equal(property.default, false);
-    }
-    for (const flag of [{}, { include_learning_status: false }]) {
-        const result = (await h.mcp({ view: "recommended", ...flag }, "list_sets")).result;
-        assert.equal(result.isError, undefined);
-        assert.ok(result.structuredContent.sets.every(set => !("learning_status" in set)));
-    }
-    assert.equal(h.learningReads.length, 0);
-    const result = (await h.mcp({ view: "recommended", limit: 1, include_learning_status: true,
-        user_id: "forged" }, "list_sets")).result;
-    assert.equal(result.isError, undefined);
-    const set = result.structuredContent.sets[0];
-    assert.equal(set.learning_status.average_retention, 0.5);
-    assert.deepEqual(h.learningReads, [{ id: "owner", ids: [set.id], view: "recommended" }]);
-    for (const invalid of [null, "true", 1, []]) {
-        assert.equal((await h.mcp({ include_learning_status: invalid }, "list_sets")).result.isError, true);
-        assert.equal((await h.mcp({ set_identifier: "custom-room", include_learning_status: invalid }, "get_set")).result.isError, true);
-    }
-    assert.equal(h.learningReads.length, 1);
-    assert.equal(h.writes.length, 0);
-});
-
-test("MCP get_set preserves ownership and distinguishes unavailable memory from zero progress", async () => {
-    const args = { set_identifier: "custom-room", include_learning_status: true };
-    const h = editor();
-    const plain = (await h.mcp({ set_identifier: "custom-room" }, "get_set")).result;
-    assert.equal(plain.isError, undefined);
-    assert.equal("learning_status" in plain.structuredContent.set, false);
-    assert.equal(h.learningReads.length, 0);
-    const result = (await h.mcp(args, "get_set")).result;
-    assert.equal(result.structuredContent.set.learning_status.total_items, result.structuredContent.set.items.length);
-    assert.deepEqual(h.learningReads, [{ id: "owner", ids: ["room"], view: "mine",
-        snapshot: { roomId: "room", items: [] } }]);
-    const denied = editor({ owner: "another" });
-    assert.equal((await denied.mcp(args, "get_set")).result.isError, true);
-    assert.equal(denied.learningReads.length, 0);
-    const guest = editor({ user: null });
-    assert.equal((await guest.mcp(args, "get_set")).unauthorized, true);
-    assert.equal(guest.learningReads.length, 0);
-    for (const option of [{ learningUnavailable: true }, { learningHidden: true }]) {
-        const failed = editor(option);
-        const response = (await failed.mcp(args, "get_set")).result;
-        assert.equal(response.isError, true);
-        assert.equal(response.structuredContent, undefined);
-    }
-});
-
-test("MCP learning admission failures are expected errors and list totals match the returned status", async () => {
-    const collections = { publicRooms: [{ id: "one", title: "English", visibility: "public", itemCount: 99 }],
-        myRooms: [], savedRoomIds: [], savedRooms: [] };
-    const args = { view: "recommended", include_learning_status: true };
-    const h = editor({ collections });
-    const result = (await h.mcp(args, "list_sets")).result;
-    assert.equal(result.structuredContent.sets[0].item_count, 2);
-    const limited = editor({ collections, learningLimited: true });
-    assert.equal((await limited.mcp(args, "list_sets")).result.isError, true);
-    assert.equal(limited.telemetry[0].properties.$etb_error_code, "LEARNING_STATUS_RATE_LIMIT");
-    assert.equal(limited.writes.length, 0);
-});
-
-test("MCP row limits are expected errors with actionable guidance; DB failures remain server errors", async () => {
-    const collections = { publicRooms: [{ id: "one", title: "English", visibility: "public" }],
-        myRooms: [], savedRoomIds: [], savedRooms: [] };
-    for (const [name, args, guidance] of [
-        ["list_sets", { view: "recommended", include_learning_status: true }, /limitを減らして/],
-        ["get_set", { set_identifier: "custom-room", include_learning_status: true }, /include_learning_statusをfalse/],
-    ]) {
-        const limited = editor({ collections, learningRowLimited: true });
-        const response = (await limited.mcp(args, name)).result;
-        assert.equal(response.isError, true);
-        assert.match(response.content[0].text, guidance);
-        assert.equal(limited.telemetry[0].properties.$etb_error_code, "LEARNING_STATUS_ROW_LIMIT");
-        assert.equal(limited.telemetry[0].properties.$etb_tool_outcome, "expected_error");
-        assert.equal(limited.telemetry[0].isError, false);
-        const failed = editor({ collections, learningUnavailable: true });
-        assert.equal((await failed.mcp(args, name)).result.isError, true);
-        assert.equal(failed.telemetry[0].properties.$etb_error_code, "INTERNAL_ERROR");
-        assert.equal(failed.telemetry[0].properties.$etb_tool_outcome, "server_error");
-        assert.equal(failed.telemetry[0].isError, true);
-    }
-});
-
-
-test("MCP learning status uses a composite cursor and releases admission on request abort", async () => {
-    const user = "user", roomA = "room-a", roomB = "room-b";
-    const rows = Array.from({ length: 500 }, (_, i) => ({
-        user_id: user, room_id: roomA, id: String(i).padStart(3, "0"),
-    }));
-    const last = { user_id: user, room_id: roomB, id: "000" };
-    let stall = false, memoryReads = 0;
-    const filters = [], signals = [];
-    const { loadMcpLearningStatuses } = load("lib/mcp/learning-status-server.ts", {
-        "server-only": {},
-        "@/lib/db/server": { createAdminClient: async () => ({ from(table) {
-            let signal;
-            const query = {
-                select() { return query; }, in() { return query; }, eq() { return query; },
-                order() { return query; }, limit(size) { assert.equal(size, 500); return query; },
-                or(filter) { filters.push(filter); return query; },
-                abortSignal(value) { signal = value; signals.push(value); return query; },
-                async returns() { return { data: [{ id: roomA, items: [] }, { id: roomB, items: [] }] }; },
-                then(resolve, reject) {
-                    if (stall) return new Promise((done, fail) => {
-                        if (signal.aborted) fail(signal.reason);
-                        else signal.addEventListener("abort", () => fail(signal.reason), { once: true });
-                    }).then(resolve, reject);
-                    assert.equal(table, "item_memory");
-                    return Promise.resolve({ data: memoryReads++ % 2 === 0 ? rows : [last] }).then(resolve, reject);
-                },
-            };
-            return query;
-        } }) },
-        "@/lib/playground/memory": { toMemoryState: row => row },
-        "./learning-status": { summarizeMcpLearningStatus: (_room, _items, memories) => memories.size },
-        "./authorization-server/store": { reserveMcpLearningRead: async () => true },
-    }, { AbortSignal });
-    const result = await loadMcpLearningStatuses(user, [roomA, roomB], "mine");
-    assert.equal(result.get(roomB), 1);
-    assert.deepEqual(filters, ["room_id.gt.room-a,and(room_id.eq.room-a,id.gt.499)"]);
-    assert.equal(signals.length, 3);
-    assert.ok(signals.every(signal => signal === signals[0]));
-    stall = true;
-    const controller = new AbortController();
-    const pending = loadMcpLearningStatuses(user, [roomA, roomB], "mine", undefined, controller.signal);
-    await new Promise(resolve => setImmediate(resolve));
-    controller.abort();
-    await assert.rejects(pending);
-    stall = false;
-    assert.equal((await loadMcpLearningStatuses(user, [roomA, roomB], "mine")).get(roomB), 1);
 });

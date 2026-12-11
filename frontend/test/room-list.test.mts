@@ -193,7 +193,7 @@ test("room grid renders the selected page and one page of scroll runway", () => 
     assert.equal(roomListRenderCount(ids, "missing", 24), 24);
 });
 
-test("public search applies authorized ranked IDs before pagination", async () => {
+test("MCP public search applies the same ranked IDs as the web before pagination", async () => {
     const rooms = select("recommended");
     let calls = 0;
     const ids = ["private-mine", "public-mine", "public-other", "unlisted-other"];
@@ -208,7 +208,7 @@ test("public search applies authorized ranked IDs before pagination", async () =
     assert.equal(result.slice(1, 2)[0].id, "public-other");
 });
 
-test("public ranking helper falls back to keyword search when ranking is unavailable", async () => {
+test("MCP falls back to the web keyword search when AI search is unavailable", async () => {
     const rooms = select("recommended");
     assert.deepEqual(await searchRoomsForView("recommended", rooms, "other", async () => null),
         applyRoomSearch(rooms, "other", null));

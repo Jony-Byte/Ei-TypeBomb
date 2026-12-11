@@ -87,9 +87,7 @@ function RoomListContent({
     const listVisit = useRef<symbol | null>(null);
     useLayoutEffect(() => {
         listVisit.current = Symbol();
-        return () => {
-            listVisit.current = null;
-        };
+        return () => { listVisit.current = null; };
     }, [pathname]);
     const [creating, setCreating] = useState(false);
     const [createError, setCreateError] = useState("");
@@ -99,12 +97,8 @@ function RoomListContent({
         () => returnSelection?.keyword ?? "",
     );
     const semanticSearch = usesSemanticRoomSearch(view);
-    const [rankedIds, setRankedIds] = useState<string[] | null>(
-        () => returnSelection?.rankedIds ?? null,
-    );
-    const [fallbackQuery, setFallbackQuery] = useState(
-        () => returnSelection?.fallbackQuery ?? "",
-    );
+    const [rankedIds, setRankedIds] = useState<string[] | null>(() => returnSelection?.rankedIds ?? null);
+    const [fallbackQuery, setFallbackQuery] = useState(() => returnSelection?.fallbackQuery ?? "");
     const [searching, setSearching] = useState(false);
     const activeSearch = useRef<AbortController | null>(null);
     useEffect(() => () => activeSearch.current?.abort(), []);
@@ -172,7 +166,7 @@ function RoomListContent({
     };
     // Keep typing responsive even when many rooms match the search.
     const deferredKeyword = useDeferredValue(keyword);
-    const { snapshot, authEpoch, ensureLoaded, reconcile, toggleSaved } =
+    const { snapshot, ensureLoaded, reconcile, toggleSaved } =
         useRoomListViewer();
 
     useEffect(() => {
@@ -194,25 +188,11 @@ function RoomListContent({
         initialSavedRoomIds,
     ]);
 
-    // Server props are safe for the initial hydration only. After a local or
-    // external auth change they may belong to the previous account.
-    const useServerViewer = !deferViewer && authEpoch === 0 && snapshot.status === "idle";
+    const useServerViewer = !deferViewer && snapshot.status === "idle";
     const currentUser = useServerViewer
         ? initialCurrentUser
         : snapshot.currentUser;
     const currentUserId = currentUser?.id ?? null;
-    const refreshedSavedViewer = useRef<string | null>(null);
-    useEffect(() => {
-        // The viewer endpoint verifies identity and IDs, not saved set summaries.
-        // Refresh the server props only after the replacement account is verified;
-        // the identity guard below continues to hide the previous account meanwhile.
-        if (view !== "saved" || authEpoch === 0 || snapshot.status !== "ready" ||
-            !currentUserId || currentUserId === initialCurrentUser?.id) return;
-        const key = `${authEpoch}:${currentUserId}`;
-        if (refreshedSavedViewer.current === key) return;
-        refreshedSavedViewer.current = key;
-        router.refresh();
-    }, [view, authEpoch, snapshot.status, currentUserId, initialCurrentUser?.id, router]);
     const isOwnProfile = Boolean(
         profile?.ownerId && profile.ownerId === currentUserId,
     );
@@ -249,8 +229,8 @@ function RoomListContent({
     const savedRoomIds = useServerViewer
         ? (initialSavedRoomIds ?? EMPTY_SAVED_ROOM_IDS)
         : snapshot.savedRoomIds;
-    const viewerLoading = snapshot.status === "idle" && !useServerViewer;
-    const viewerError = snapshot.status === "error";
+    const viewerLoading = deferViewer && snapshot.status === "idle";
+    const viewerError = deferViewer && snapshot.status === "error";
 
     const roomsInView = useMemo(() => {
         if (profile) {
@@ -310,17 +290,9 @@ function RoomListContent({
         if (listReady) navigation?.listReady();
     }, [listReady, navigation]);
 
-    const searchSelectionRef = useRef({
-        keyword: deferredKeyword,
-        rankedIds,
-        fallbackQuery,
-    });
+    const searchSelectionRef = useRef({ keyword: deferredKeyword, rankedIds, fallbackQuery });
     useLayoutEffect(() => {
-        searchSelectionRef.current = {
-            keyword: deferredKeyword,
-            rankedIds,
-            fallbackQuery,
-        };
+        searchSelectionRef.current = { keyword: deferredKeyword, rankedIds, fallbackQuery };
     }, [deferredKeyword, rankedIds, fallbackQuery]);
 
     const onRoomNavigate = (room: Room) => {
@@ -363,8 +335,7 @@ function RoomListContent({
         const visit = listVisit.current;
         const sourcePath = window.location.pathname;
         const isCurrentVisit = () =>
-            visit !== null &&
-            listVisit.current === visit &&
+            visit !== null && listVisit.current === visit &&
             window.location.pathname === sourcePath;
         setCreating(true);
         setCreateError("");

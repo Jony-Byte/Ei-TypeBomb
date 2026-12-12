@@ -196,7 +196,8 @@ function RoomListContent({
 
     // Server props are safe for the initial hydration only. After a local or
     // external auth change they may belong to the previous account.
-    const useServerViewer = !deferViewer && authEpoch === 0 && snapshot.status === "idle";
+    const useServerViewer =
+        !deferViewer && authEpoch === 0 && snapshot.status === "idle";
     const currentUser = useServerViewer
         ? initialCurrentUser
         : snapshot.currentUser;
@@ -206,13 +207,26 @@ function RoomListContent({
         // The viewer endpoint verifies identity and IDs, not saved set summaries.
         // Refresh the server props only after the replacement account is verified;
         // the identity guard below continues to hide the previous account meanwhile.
-        if (view !== "saved" || authEpoch === 0 || snapshot.status !== "ready" ||
-            !currentUserId || currentUserId === initialCurrentUser?.id) return;
+        if (
+            view !== "saved" ||
+            authEpoch === 0 ||
+            snapshot.status !== "ready" ||
+            !currentUserId ||
+            currentUserId === initialCurrentUser?.id
+        )
+            return;
         const key = `${authEpoch}:${currentUserId}`;
         if (refreshedSavedViewer.current === key) return;
         refreshedSavedViewer.current = key;
         router.refresh();
-    }, [view, authEpoch, snapshot.status, currentUserId, initialCurrentUser?.id, router]);
+    }, [
+        view,
+        authEpoch,
+        snapshot.status,
+        currentUserId,
+        initialCurrentUser?.id,
+        router,
+    ]);
     const isOwnProfile = Boolean(
         profile?.ownerId && profile.ownerId === currentUserId,
     );
@@ -403,6 +417,21 @@ function RoomListContent({
                     profile={profile}
                     ownerId={isOwnProfile ? profile.ownerId : undefined}
                 />
+            )}
+            {initialView === "recommended" && (
+                <Button
+                    className="w-full"
+                    href="https://status.ei-typebomb.com/ja"
+                    iconName="serverOff"
+                >
+                    <div className="w-full flex justify-between gap-2">
+                        <div className="font-bold">サーバーメンテナンス</div>
+                        <div className="font-mono">12:00 ~ 13:00</div>
+                    </div>
+                    <div className="w-full font-normal opacity-50">
+                        オンラインプレイ, データ同期に影響があります。
+                    </div>
+                </Button>
             )}
             <div className="flex w-full items-center justify-between gap-4">
                 <form

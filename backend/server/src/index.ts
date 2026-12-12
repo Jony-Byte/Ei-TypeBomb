@@ -1,10 +1,12 @@
 import { reportNodeIncident } from "./lib/incidents";
+import { startPrimaryHeartbeat } from "./lib/betterStackHeartbeat";
 import express from "express";
 import { createServer } from "http";
 import { randomUUID } from "crypto";
 import { Server } from "socket.io";
 import type { Room, User } from "./type";
-import { verifyToken, verifySignedRoomToken, verifyClientSessionToken } from "./lib/auth";
+import { requireVerifiedRoomToken, verifySignedRoomToken, verifyClientSessionToken } from "./lib/auth";
+import { AuthDiagnosticError, isRetryableAuthFailure, reportAuthDiagnostic } from "../../shared/authDiagnostics";
 import { getRoomFromId } from "./lib/get";
 import { createSocketRateLimit } from "./lib/socketRateLimit";
 import { createHealthRttProbeRateLimit } from "./lib/healthRttProbeRateLimit";
@@ -12,9 +14,11 @@ import {
     logError,
     logEvent,
     logLocalEvent,
+    logLocalAuthFailure,
     recordLatencySample,
     setServerState,
     startConsole,
+    setConsoleSnapshotProvider,
 } from "./lib/console";
 
 import {
@@ -189,10 +193,9 @@ for (const path of ["/cluster/route", "/cluster/report"]) {
                 res.status(404).end();
                 return;
             }
-            const roomId = await verifyToken(req.body?.jwtToken);
-            if (!roomId || (req.body.roomId && req.body.roomId !== roomId)) {
-                res.status(403).end();
-                return;
+            const roomId = await requireVerifiedRoomToken(req.body?.jwtToken);
+            if (req.body.roomId && req.body.roomId !== roomId) {
+                throw new AuthDiagnosticError("room_token", "JWT_INVALID_CLAIMS");
             }
             if (path.endsWith("report")) {
                 await verifyClientSessionToken(req.body.sessionToken, roomId);
@@ -229,6 +232,15 @@ for (const path of ["/cluster/route", "/cluster/report"]) {
             exposeTimings();
             res.json({ ownership: result.ownership, servers: result.servers });
         } catch (error) {
+            if (error instanceof AuthDiagnosticError) {
+                const diagnostic = reportAuthDiagnostic(error, "node", path.endsWith("report") ? "report" : "route",
+                    logLocalAuthFailure);
+                exposeTimings();
+                // Preserve the existing route status contract and fallback behavior.
+                const forbidden = error.phase === "room_token" || error.diagnosticCode === "ROOM_ACCESS_DENIED";
+                res.status(forbidden ? 403 : 503).json(diagnostic);
+                return;
+            }
             // Keep authentication errors and peer secrets out of HTTP responses.
             // Server-side diagnostics distinguish identity, connectivity and
             // missing certified checkpoints during failover experiments.
@@ -792,16 +804,12 @@ io.on("connection", (socket) => {
     const authenticate = async (response: ClientPayloads["auth:response"]) => {
         try {
             if (!socket.connected) return;
+            if (!response?.jwtToken) throw new AuthDiagnosticError("room_token", "JWT_MISSING");
             response = validateAuthPayload(response);
-            const jwtResult = await verifyToken(response.jwtToken);
-            if (!jwtResult) {
-                throw new ClientError(
-                    "認証トークンが無効または有効期限切れです。セットに入り直してください。",
-                );
-            }
+            const jwtResult = await requireVerifiedRoomToken(response.jwtToken);
 
             if (cluster && !response.sessionToken)
-                throw new ClientError("署名付きセッションが必要です。");
+                throw new AuthDiagnosticError("session_token", "JWT_MISSING");
             const stableId = response.sessionToken
                 ? await verifyClientSessionToken(
                       response.sessionToken,
@@ -857,6 +865,12 @@ io.on("connection", (socket) => {
             });
             sendRoomInfo(roomId);
         } catch (error) {
+            if (error instanceof AuthDiagnosticError) {
+                const diagnostic = reportAuthDiagnostic(error, "node", "socket",
+                    logLocalAuthFailure);
+                socket.emit("error", { message: "認証に失敗しました。セットに入り直してください。", retryable: isRetryableAuthFailure(error), ...diagnostic });
+                return;
+            }
             reportError(
                 error instanceof ClientError
                     ? error.message
@@ -1108,8 +1122,47 @@ const port = Number(process.env.PORT ?? 3001);
 void clusterReady
     .then(() =>
         httpServer.listen(port, () => {
+            const configuredServers = clusterEnv.ETB_CLUSTER_CONFIG === undefined
+                ? [] : parseETBClusterConfig(clusterEnv.ETB_CLUSTER_CONFIG);
+            setConsoleSnapshotProvider(() => {
+                const playing = new Set<string>();
+                const waiting = new Set<string>();
+                for (const room of rooms) {
+                    for (const player of room.users ?? []) {
+                        const id = liveSessions.get(sessionKey(room.id, player.id));
+                        if (id && io.sockets.sockets.has(id))
+                            (room.isStart ? playing : waiting).add(id);
+                    }
+                }
+                const authenticated = new Set([...liveSessions.values()]
+                    .filter((id) => io.sockets.sockets.has(id)));
+                const spectators = [...authenticated]
+                    .filter((id) => !playing.has(id) && !waiting.has(id)).length;
+                const connections = io.sockets.sockets.size;
+                return {
+                    role: topology.role,
+                    draining: cluster?.draining ?? false,
+                    connections,
+                    playing: playing.size,
+                    waiting: waiting.size,
+                    spectators,
+                    other: Math.max(0, connections - playing.size - waiting.size - spectators),
+                    peers: configuredServers.map((server, index) => ({
+                        url: server.endpoint,
+                        role: index === 0 ? "Primary" : index === 1 ? "Secondary" :
+                            index === 2 ? "Fallback" : `Replica ${index}`,
+                        local: server.origin === topology.publicUrl,
+                        ...(cluster?.observePeer(server.origin) ?? { connected: false }),
+                    })),
+                };
+            });
             startConsole(port);
-            console.info(`Server topology: ${topology.role}`);
+            const stopHeartbeat = startPrimaryHeartbeat(
+                topology.role,
+                process.env.BETTER_STACK_HEARTBEAT_URL,
+            );
+            httpServer.once("close", stopHeartbeat);
+            if (!process.stdout.isTTY) console.info(`Server topology: ${topology.role}`);
         }),
     )
     .catch(async (error) => {

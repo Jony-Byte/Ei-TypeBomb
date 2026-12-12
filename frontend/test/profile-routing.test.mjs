@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,6 +53,9 @@ const rooms = [
 const profileTablePath = "/rest/v1/user_profiles";
 const requestLog = [];
 const production = process.env.ETB_PROFILE_ROUTING_PRODUCTION === "1";
+const compilerCache = production && process.env.CI
+    ? process.env.ETB_PROFILE_ROUTING_CACHE_DIR
+    : undefined;
 let db;
 let next;
 let testWorkspace;
@@ -189,7 +192,14 @@ async function serveDatabase(request, response) {
 
 async function copyTestApp() {
     const frontend = fileURLToPath(new URL("../", import.meta.url));
-    testWorkspace = await mkdtemp(join(tmpdir(), "etb-profile-routes-"));
+    // Keep absolute source paths stable across hosted CI runners for compiler cache reuse.
+    if (compilerCache) {
+        const workspace = join(tmpdir(), "etb-profile-routes-ci");
+        await mkdir(workspace);
+        testWorkspace = workspace;
+    } else {
+        testWorkspace = await mkdtemp(join(tmpdir(), "etb-profile-routes-"));
+    }
     const app = join(testWorkspace, "frontend");
     await mkdir(app);
     const entries = [
@@ -205,7 +215,21 @@ async function copyTestApp() {
             ? cp(join(frontend, "node_modules"), join(app, "node_modules"), { recursive: true, verbatimSymlinks: true })
             : symlink(join(frontend, "node_modules"), join(app, "node_modules"), "dir"),
     ]);
+    if (compilerCache && await directoryExists(compilerCache)) {
+        const target = join(app, ".next/cache/turbopack");
+        await mkdir(target, { recursive: true });
+        await cp(compilerCache, target, { recursive: true });
+    }
     return app;
+}
+
+async function directoryExists(path) {
+    try {
+        return (await stat(path)).isDirectory();
+    } catch (error) {
+        if (error.code === "ENOENT") return false;
+        throw error;
+    }
 }
 
 before(async () => {
@@ -295,6 +319,12 @@ before(async () => {
         next = runNext(["build"]);
         const [code] = await once(next, "close");
         assert.equal(code, 0, nextOutput);
+        // Cache compiler data only, never prerendered pages or runtime fetch data.
+        const source = join(app, ".next/cache/turbopack");
+        if (compilerCache && await directoryExists(source)) {
+            await mkdir(compilerCache, { recursive: true });
+            await cp(source, compilerCache, { recursive: true });
+        }
     }
     next = runNext([
         ...(production ? ["start"] : ["dev", "--webpack"]),
@@ -924,13 +954,18 @@ test("not-found pages have one header and no sidebar on direct requests or clien
 
         if (production) {
             const roomPath = "/@test_user.name/study-room";
-            const prefetched = page.waitForResponse(response =>
-                decodeURI(new URL(response.url()).pathname) === roomPath &&
-                response.request().headers().rsc === "1",
-            );
             await page.goto(origin + "/latest");
-            assert.ok((await prefetched).ok());
-            await page.locator(`.room-card-link[href="${roomPath}"]`).click();
+            const card = page.locator(`.room-card-link[href="${roomPath}"]`);
+            // Detail prefetch now requires navigation intent, not viewport entry.
+            const [prefetched] = await Promise.all([
+                page.waitForResponse(response =>
+                    decodeURI(new URL(response.url()).pathname) === roomPath &&
+                    response.request().headers().rsc === "1",
+                ),
+                card.hover(),
+            ]);
+            assert.ok(prefetched.ok());
+            await card.click();
             await expect(page.getByRole("heading", { name: "Public Study Room", exact: true })).toBeVisible();
             await expect(sidebar).toBeVisible();
         }
@@ -1194,7 +1229,6 @@ test("format toggles save, and a card-only room starts directly and blocks disab
         await page.context().addCookies([{ name, value, url: origin }]);
         const editorUrl = origin + "/@test_user.name/link-only/edit";
         await page.goto(editorUrl);
-        await page.waitForLoadState("networkidle");
         const settings = page.getByRole("region", { name: "設定", exact: true });
         const openFormats = settings.getByRole("button", { name: "学習形式", exact: true });
         const formats = page.getByRole("dialog", { name: "学習形式", exact: true });
@@ -1203,6 +1237,7 @@ test("format toggles save, and a card-only room starts directly and blocks disab
         await expect(formats).toHaveCount(0);
         await expect(page.getByRole("button", { name: "入力", exact: true })).toHaveCount(0);
         await expect(page.getByRole("button", { name: "選択", exact: true })).toHaveCount(0);
+        await expect(settings).toHaveAttribute("data-editor-ready", "true", { timeout: 15_000 });
         await openFormats.click();
         await expect(formats).toBeVisible();
         await expect(typing).toHaveAttribute("aria-pressed", "true");
@@ -1213,7 +1248,7 @@ test("format toggles save, and a card-only room starts directly and blocks disab
         await expect(formats).toHaveCount(0);
         await expect.poll(() => unlistedRoom.disabled_formats).toEqual(["typing", "multiple_choice"]);
         await page.reload();
-        await page.waitForLoadState("networkidle");
+        await expect(settings).toHaveAttribute("data-editor-ready", "true", { timeout: 15_000 });
         await openFormats.click();
         await expect(typing).toHaveAttribute("aria-pressed", "false");
         await expect(choice).toHaveAttribute("aria-pressed", "false");
@@ -1226,8 +1261,10 @@ test("format toggles save, and a card-only room starts directly and blocks disab
         }
         const guest = await browser.newPage();
         await guest.goto(origin + detail);
-        await guest.waitForLoadState("networkidle");
-        await guest.getByRole("button", { name: "オフライン", exact: true }).click();
+        const offline = guest.getByRole("button", { name: "オフライン", exact: true });
+        await expect(guest.locator("[data-room-play-controls]")).toHaveAttribute("data-hydrated", "true");
+        await expect(offline).toBeEnabled();
+        await offline.click();
         await expect(guest.getByRole("dialog", { name: "出題形式" })).toHaveCount(0);
         await expect(guest).toHaveURL(origin + detail + "/offline?answerMode=card");
         await expect(guest.getByRole("button", { name: "解答を表示" })).toBeEnabled();

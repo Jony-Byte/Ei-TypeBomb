@@ -5,14 +5,13 @@ import posthog from "posthog-js";
 import type { Room } from "@/type";
 import RoomCard from "@/components/rooms/RoomCard";
 import { useRoomListViewer } from "@/components/rooms/RoomListViewerProvider";
-import { useRoomMastery } from "@/components/rooms/useRoomMastery";
-import { usePathname } from "next/navigation";
+import { useRoomMastery } from "@/components/rooms/RoomMasteryProvider";
 
 export default function RelatedRooms({ rooms }: { rooms: Room[] }) {
-    const pathname = usePathname();
-    const { snapshot, authEpoch, ensureLoaded, toggleSaved } = useRoomListViewer();
+    const { snapshot, ensureLoaded, toggleSaved } =
+        useRoomListViewer();
     const { currentUser, ownedRoomIds, savedRoomIds } = snapshot;
-    const mastery = useRoomMastery(currentUser?.id ?? null, pathname, rooms.map(room => room.id), snapshot.status === "ready", authEpoch);
+    const mastery = useRoomMastery(rooms.map((room) => room.id));
 
     const [saveError, setSaveError] = useState("");
 
@@ -43,7 +42,7 @@ export default function RelatedRooms({ rooms }: { rooms: Room[] }) {
     if (!rooms.length) return null;
     return (
         <section
-            className="flex w-full min-w-0 flex-col gap-4"
+            className="flex w-full min-w-0 flex-col gap-4 animate-appear"
             aria-label="関連するセット"
         >
             <h2
@@ -53,7 +52,11 @@ export default function RelatedRooms({ rooms }: { rooms: Room[] }) {
             >
                 関連するセット
             </h2>
-            {saveError && <p role="alert" className="text-red-500">{saveError}</p>}
+            {saveError && (
+                <p role="alert" className="text-red-500">
+                    {saveError}
+                </p>
+            )}
             {rooms.map((room) => (
                 <RoomCard
                     key={room.id}

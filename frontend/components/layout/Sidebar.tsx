@@ -18,7 +18,6 @@ type SidebarProps = {
     sticky?: boolean;
     exactMatch?: boolean;
     showFeedbackButton?: boolean;
-    showServerStatus?: boolean;
 };
 
 const subscribeToHydration = () => () => {};
@@ -33,7 +32,6 @@ function Sidebar({
     sticky = false,
     exactMatch = false,
     showFeedbackButton = false,
-    showServerStatus = false,
 }: SidebarProps) {
     const pathname = usePathname();
     // Rewrites can give the server a different path from the browser.

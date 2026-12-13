@@ -101,8 +101,8 @@ function attempt(
     const globals = {
         ...hints,
         ...input,
-        english: answer,
-        surface: answer,
+        typingAnswer: answer,
+        answer: answer,
         currentSelection: 0,
         input: cells,
         hintLength: initialLength,
@@ -357,7 +357,10 @@ test("successive hints count used exposures once and never count an already reca
 });
 
 test("generated readings determine the hint and completion lengths", () => {
-    const answer = typing.getTypingAnswer({ answer: "学校", readings: ["がっこう"] });
+    const answer = typing.getTypingAnswer({
+        answer: "学校",
+        readings: ["がっこう"],
+    });
     const a = attempt(answer, { steps: [1] });
     a.commit("が");
     a.hint();

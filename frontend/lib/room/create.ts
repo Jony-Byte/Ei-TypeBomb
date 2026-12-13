@@ -46,7 +46,6 @@ export const createNewRoom = async () => {
         invalidatePublicRooms(),
         invalidateRoomDataCache(uuid, data.link),
     ]);
-    // Also expires old aliases and lists in the calling browser after a commit.
     revalidateRoomContent();
 
     after(async () => {
@@ -54,10 +53,17 @@ export const createNewRoom = async () => {
         posthog.capture({
             distinctId: userId,
             event: "room_created",
-            properties: { room_id: data.id, visibility: "private", app: "ei-typebomb" },
+            properties: {
+                room_id: data.id,
+                visibility: "private",
+                app: "ei-typebomb",
+            },
         });
         await posthog.shutdown();
     });
 
-    return getRoomPath({ id: data.id, link: data.link, ownerUsername: profile.username }, "edit");
+    return getRoomPath(
+        { id: data.id, link: data.link, ownerUsername: profile.username },
+        "edit",
+    );
 };

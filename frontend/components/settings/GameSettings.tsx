@@ -3,7 +3,7 @@
 import { useState } from "react";
 import LearningDiagnosticCopy from "@/components/game/offline/LearningDiagnosticCopy";
 import Button from "@/components/ui/Button";
-import MorphDialog from "@/components/ui/MorphDialog";
+import Dialog from "@/components/ui/Dialog";
 import Toggle from "@/components/ui/Toggle";
 import { useUserSettings } from "@/components/settings/UserSettingsProvider";
 
@@ -53,7 +53,7 @@ function GuestGameSettings({
                     : "w-20 shrink-0"
             }
         >
-            <MorphDialog
+            <Dialog
                 button={
                     <Button
                         onClick={() => setShowSettings(!showSettings)}
@@ -102,11 +102,16 @@ function GuestGameSettings({
                     />
                 )}
                 {userSettingsError && (
-                    <p role="alert" className="text-sm">{userSettingsError}</p>
+                    <p role="alert" className="text-sm">
+                        {userSettingsError}
+                    </p>
                 )}
                 {process.env.NEXT_PUBLIC_BETA_ENVIRONMENT === "true" &&
                     getLearningDiagnostic && (
-                        <LearningDiagnosticCopy getDiagnostic={getLearningDiagnostic} iconOnly={false} />
+                        <LearningDiagnosticCopy
+                            getDiagnostic={getLearningDiagnostic}
+                            iconOnly={false}
+                        />
                     )}
                 <Button
                     className="w-full"
@@ -116,7 +121,7 @@ function GuestGameSettings({
                 >
                     完了
                 </Button>
-            </MorphDialog>
+            </Dialog>
         </div>
     );
 }
